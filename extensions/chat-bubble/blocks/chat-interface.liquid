@@ -171,7 +171,7 @@
   window.shopChatConfig = {
     apiUrl: "https://struggle-throwing-recycled.ngrok-free.dev",
     storefrontUrl: {{ shop.url | json }},
-    promptType: {{ block.settings.system_prompt | json }},
+    promptType: "standardAssistant",
     welcomeMessage: {{ block.settings.welcome_message | json }},
     assistantName: {{ assistant_name | json }},
     inputPlaceholder: {{ 'chat.inputPlaceholder' | t | json }},
@@ -253,22 +253,6 @@
       "label": "Suggestion chips (one per line)",
       "default": "Show me popular products\nWhat's in my cart?\nHelp me find something\nWhat is your shipping policy?"
     },
-    {
-      "type": "select",
-      "id": "system_prompt",
-      "label": "System Prompt",
-      "options": [
-        {
-          "value": "standardAssistant",
-          "label": "Standard Assistant"
-        },
-        {
-          "value": "enthusiasticAssistant",
-          "label": "Enthusiastic Assistant"
-        }
-      ],
-      "default": "standardAssistant"
-    }
   ]
 }
 {% endschema %}

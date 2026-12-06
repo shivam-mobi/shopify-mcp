@@ -22,8 +22,8 @@ export function createOpenAIService(apiKey = process.env.OPENAI_API_KEY) {
     const systemInstruction = systemContext
       ? `${basePrompt}\n\n${systemContext}`
       : basePrompt;
-    const openAiMessages = repairOpenAIToolCallSequence(
-      repairToolMessageOrder(convertMessagesToOpenAI(messages, systemInstruction))
+    const openAiMessages = dropIncompleteToolTurns(
+      convertMessagesToOpenAI(messages, systemInstruction)
     );
     const openAiTools = convertToolsToOpenAI(tools);
 
@@ -234,89 +234,43 @@ function convertMessagesToOpenAI(messages = [], systemInstruction) {
 }
 
 /**
- * OpenAI requires: assistant message with tool_calls, then tool result(s).
- * A prior bug recorded tool results before the assistant turn — repair on read.
+ * OpenAI rejects assistant tool_calls without matching tool results.
+ * If a prior turn crashed mid-tools, drop that incomplete assistant + partial tools
+ * instead of inventing stub results that pushed the model to retry.
  */
-function repairToolMessageOrder(messages = []) {
-  const repaired = [];
+function dropIncompleteToolTurns(messages = []) {
+  const kept = [];
 
   for (let i = 0; i < messages.length; i += 1) {
     const message = messages[i];
-    const next = messages[i + 1];
 
     if (
-      message.role === "tool" &&
-      next?.role === "assistant" &&
-      Array.isArray(next.tool_calls) &&
-      next.tool_calls.some((call) => call.id === message.tool_call_id)
+      message.role === "assistant" &&
+      Array.isArray(message.tool_calls) &&
+      message.tool_calls.length
     ) {
-      repaired.push(next);
-      repaired.push(message);
-      i += 1;
+      const neededIds = message.tool_calls.map((call) => call.id).filter(Boolean);
+      const foundIds = new Set();
+      let j = i + 1;
+      while (j < messages.length && messages[j].role === "tool") {
+        if (messages[j].tool_call_id) foundIds.add(messages[j].tool_call_id);
+        j += 1;
+      }
+
+      if (neededIds.every((id) => foundIds.has(id))) {
+        kept.push(message);
+        continue;
+      }
+
+      // Skip broken assistant + its partial tool messages
+      i = j - 1;
       continue;
     }
 
-    if (message.role === "tool") {
-      const prev = repaired[repaired.length - 1];
-      const prevMatches =
-        prev?.role === "assistant" &&
-        Array.isArray(prev.tool_calls) &&
-        prev.tool_calls.some((call) => call.id === message.tool_call_id);
-      if (!prevMatches) {
-        continue;
-      }
-    }
-
-    repaired.push(message);
+    kept.push(message);
   }
 
-  return repaired;
-}
-
-/**
- * OpenAI requires every assistant tool_calls message to be followed by a
- * tool message for each tool_call_id. Repair history when a previous
- * request crashed (timeout, abort) after saving the assistant turn only.
- */
-function repairOpenAIToolCallSequence(messages = []) {
-  const repaired = [];
-
-  for (let i = 0; i < messages.length; i += 1) {
-    const message = messages[i];
-    repaired.push(message);
-
-    if (message.role !== "assistant" || !Array.isArray(message.tool_calls) || !message.tool_calls.length) {
-      continue;
-    }
-
-    const neededIds = message.tool_calls
-      .map((call) => call.id)
-      .filter(Boolean);
-    const foundIds = new Set();
-
-    for (let j = i + 1; j < messages.length; j += 1) {
-      const next = messages[j];
-      if (next.role === "tool") {
-        if (next.tool_call_id) foundIds.add(next.tool_call_id);
-        continue;
-      }
-      break;
-    }
-
-    for (const id of neededIds) {
-      if (!foundIds.has(id)) {
-        repaired.push({
-          role: "tool",
-          tool_call_id: id,
-          content: JSON.stringify({
-            error: "Tool did not complete. Retry if the customer still needs this result."
-          })
-        });
-      }
-    }
-  }
-
-  return repaired;
+  return kept;
 }
 
 function convertToolsToOpenAI(tools) {

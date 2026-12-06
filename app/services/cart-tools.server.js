@@ -84,12 +84,13 @@ export function getCartWrapperTools() {
       name: "add_to_cart",
       description:
         "Add product(s) to the customer's cart (or increase qty). Always keeps existing cart items. " +
+        "Call ONLY when they clearly say add, buy, or put in cart — \"show me another\" is browse, not add. " +
         "ONE product: pass variant_id (+ optional quantity). " +
         "MULTIPLE products (e.g. first two, #1 and #3, add these): pass items[] ONCE with each variant_id — " +
         "do NOT call add_to_cart repeatedly. " +
         "variant_id must come from the latest catalog products[] (gid://shopify/ProductVariant/...). " +
         "If the customer message includes variant_id: gid://..., use that EXACT id. " +
-        "When they name a product, match products[].title and use that row's variant_id. " +
+        "When they name a product, match products[].title and use that row's variant_id. #1 = first card. " +
         "For qty changes/removes on products ALREADY in the cart, prefer update_cart_items. " +
         "Server handles merge — never call create_cart or update_cart directly.",
       input_schema: {
@@ -217,8 +218,10 @@ export function getCartWrapperTools() {
       name: "get_my_cart",
       description:
         "Show the current cart contents, totals, and checkout link for this conversation. " +
-        "Call this when the customer wants to checkout / proceed / pay / get the checkout link. " +
-        "If shipping is already on file, the server creates/refreshes checkout and returns checkout_url when Shopify allows it.",
+        "Call when they ask to show cart, what is in the cart, checkout, proceed, pay, or get the checkout link. " +
+        "Guest cart works — never say cart requires login. " +
+        "If shipping is already on file, the server creates/refreshes checkout and returns checkout_url when Shopify allows it. " +
+        "When checkout_url is present, reply with: You can [click here to proceed to checkout](URL). If missing, ask them to try again in a moment.",
       input_schema: {
         type: "object",
         properties: {}

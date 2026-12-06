@@ -124,9 +124,11 @@ export function createToolService() {
       const products = extractProductsFromResponse(responseData);
       // search_product echoes the filters/sort it applied; prefer those over the raw args.
       const applied = responseData?.applied;
-      const priceFilter = extractPriceFilter(
-        applied?.filters ? { filters: applied.filters } : toolArgs
-      );
+      // When the search itself dropped the budget (brand has nothing in budget), do not re-apply it here.
+      const priceRelaxed = Array.isArray(responseData?.relaxed_filters) && responseData.relaxed_filters.includes("price");
+      const priceFilter = priceRelaxed
+        ? null
+        : extractPriceFilter(applied?.filters ? { filters: applied.filters } : toolArgs);
       const genderFilter = extractCatalogGenderFilter(toolArgs);
 
       const catalogProducts = genderFilter
@@ -288,6 +290,7 @@ export function createToolService() {
       status: originalData.status || "success",
       source: toolName,
       ...(originalData.match_quality ? { match_quality: originalData.match_quality } : {}),
+      ...(typeof originalData.cart_allowed === "boolean" ? { cart_allowed: originalData.cart_allowed } : {}),
       ...(searchNote ? { note: searchNote } : {}),
       products,
       ...listingMeta,

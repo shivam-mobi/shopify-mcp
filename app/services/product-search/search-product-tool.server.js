@@ -36,6 +36,7 @@ function logSearchProductCall({ request, shopperText, result, debug, error }) {
         ? {
             search_stage: result.search_stage,
             match_quality: result.match_quality,
+            cart_allowed: result.cart_allowed,
             relaxed_filters: result.relaxed_filters,
             applied: result.applied,
             note: result.note,
@@ -83,8 +84,11 @@ export function getSearchProductTools() {
         "Show more: repeat the same arguments plus pagination: { cursor } from the last result. " +
         "If the last result had has_next_page false, do not search again: say those are all the matches and offer to widen the search. " +
         "Product cards render in the chat: reply in one short sentence, do not list titles or prices. " +
+        "Show another / next one / different one: point to the next card already on screen — do not search again unless they ask for different criteria. " +
+        "Cheapest / most expensive among shown cards: use the latest search result set, not only the first card. " +
         "If match_quality is 'relaxed' or 'related', or a note is returned, say these are the closest matches; " +
-        "if match_quality is 'none', follow the note.",
+        "if match_quality is 'none', follow the note. " +
+        "If cart_allowed is false, the products are not exact matches: do not call add_to_cart in this turn; ask the shopper to confirm first.",
       input_schema: {
         type: "object",
         additionalProperties: false,
@@ -231,6 +235,39 @@ function rememberSearch(conversationId, toolArgs, result, genderFromMessage) {
   if (lastSearches.size > 5000) lastSearches.delete(lastSearches.keys().next().value);
 }
 
+/**
+ * Products from a search that is not an exact match (price relaxed, judge-verified fuzzy hits)
+ * cannot be added to the cart in the same chat turn. The shopper confirms in a later message.
+ * Keyed by conversation + turn message id.
+ */
+const cartGuard = new Map();
+
+function cartGuardKey(conversationId, messageId) {
+  return conversationId && messageId ? `${conversationId}|${messageId}` : null;
+}
+
+function rememberCartGuard(options, result) {
+  const key = cartGuardKey(options.conversationId, options.messageId);
+  if (!key || result.cart_allowed !== false) return;
+  const ids = cartGuard.get(key) || new Set();
+  for (const product of result.products || []) {
+    for (const variant of product.variants || []) {
+      if (variant.id) ids.add(variant.id);
+    }
+  }
+  cartGuard.set(key, ids);
+  if (cartGuard.size > 2000) cartGuard.delete(cartGuard.keys().next().value);
+}
+
+/** The blocked variant id in an add_to_cart call from this turn, or null. */
+export function findBlockedCartVariant(conversationId, messageId, toolArgs = {}) {
+  const key = cartGuardKey(conversationId, messageId);
+  const blocked = key ? cartGuard.get(key) : null;
+  if (!blocked?.size) return null;
+  const requested = [toolArgs.variant_id, ...(toolArgs.items || []).map((item) => item?.variant_id)];
+  return requested.find((id) => id && blocked.has(id)) || null;
+}
+
 export async function callSearchProductTool(toolArgs = {}, options = {}) {
   const started = Date.now();
   try {
@@ -241,8 +278,10 @@ export async function callSearchProductTool(toolArgs = {}, options = {}) {
     }
     const { result, debug } = await searchProducts(toolArgs, {
       shopperMessage: options.shopperMessage || options.shopperText,
-      inheritedGender: inheritedGender(options.conversationId, toolArgs)
+      inheritedGender: inheritedGender(options.conversationId, toolArgs),
+      conversationId: options.conversationId
     });
+    rememberCartGuard(options, result);
     rememberSearch(options.conversationId, toolArgs, result, debug.genderFromMessage);
     logSearchProductCall({ request: toolArgs, shopperText: options.shopperText, result, debug });
     await printSearchProductConsole({

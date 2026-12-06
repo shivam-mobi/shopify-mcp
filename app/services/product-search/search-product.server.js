@@ -7,6 +7,7 @@ import { normalizeCatalogSearchArgs } from "../catalog-search-args.server.js";
 import { generateEmbedding } from "../embeddings.server.js";
 import { getProductsIndex } from "./meilisearch-client.server.js";
 import { loadProductCards } from "./product-cards.server.js";
+import { judgeSearchCandidates } from "./search-judge.server.js";
 import {
   CATEGORY_GROUPS,
   PRODUCT_EMBEDDER,
@@ -789,8 +790,12 @@ function budgetText({ min, max }) {
   return min != null ? `from ${formatUsd(min)}` : `up to ${formatUsd(max)}`;
 }
 
-/** Ordered attempts: exact → drop soft filters one by one → drop the query (browse). */
-function relaxationPlan(clauses, query) {
+/**
+ * Ordered attempts: exact → drop soft filters one by one → (brand searches only) drop the budget
+ * → drop the query (browse). The budget is dropped only when a brand was named, so a brand's
+ * closest products can be shown over budget instead of nothing.
+ */
+function relaxationPlan(clauses, query, { allowPriceRelax = false } = {}) {
   const plan = [{ clauses, query, relaxed: [] }];
   let current = clauses;
   const relaxed = [];
@@ -800,9 +805,46 @@ function relaxationPlan(clauses, query) {
     relaxed.push(key);
     plan.push({ clauses: current, query, relaxed: [...relaxed] });
   }
+  if (allowPriceRelax && current.some((clause) => clause.key === "price")) {
+    current = current.filter((clause) => clause.key !== "price");
+    relaxed.push("price");
+    plan.push({ clauses: current, query, relaxed: [...relaxed] });
+  }
   if (query) plan.push({ clauses: current, query: "", relaxed: [...relaxed, "query"] });
   return plan;
 }
+
+/**
+ * A brand typed into the free-text query ("Creed cologne") becomes the brand filter when it is an
+ * exact in-stock brand name. Without this, the brand is only a keyword and can be outranked.
+ */
+async function promoteBrandFromQuery(index, queryText, filters) {
+  if (filters.brand || !queryText) return;
+  const normalize = (text) => ` ${String(text).toLowerCase().replace(/[^a-z0-9&]+/g, " ").trim()} `;
+  const haystack = normalize(queryText);
+  const values = await brandValues(index);
+  const match = values
+    .filter((value) => value && value.length >= 3)
+    .sort((a, b) => b.length - a.length)
+    .find((value) => haystack.includes(normalize(value)));
+  if (match) filters.brand = match;
+}
+
+function priceRelaxNote(applied, products) {
+  const prices = products
+    .flatMap((product) => (product.variants || []).map((variant) => Number(variant.price?.amount) / 100))
+    .filter((amount) => Number.isFinite(amount) && amount > 0);
+  const who = applied.brand ? `${applied.brand} ` : "";
+  const span = prices.length ? ` Their prices run ${formatUsd(Math.min(...prices))} to ${formatUsd(Math.max(...prices))}.` : "";
+  return (
+    `No ${who}product is in stock ${budgetText(applied.price)}, so these are the closest ${who}products over the budget.${span} ` +
+    "Tell the shopper they are over budget and ask before adding any to the cart."
+  );
+}
+
+const JUDGE_REJECTED_NOTE =
+  "The search results did not match what the shopper asked for, so none are shown. " +
+  "Tell the shopper, and ask a clarifying question or suggest another brand or scent.";
 
 function topFacets(distribution = {}) {
   const facets = {};
@@ -893,6 +935,7 @@ export async function searchProducts(input = {}, options = {}) {
       : null;
   if (genderFromMessage) args.filters.gender = genderFromMessage;
   if (["boys", "girls", "kids"].includes(args.filters.gender)) args.filters.kids = true;
+  await promoteBrandFromQuery(index, intent.query, args.filters);
   const { clauses, applied, unresolved, brand, categoryHandles, exclusion } = await resolveFilters(index, args.filters);
   const remaining = [
     withoutExcludedWords(withoutBrandWords(intent.query, [args.filters.brand, brand?.value]), args.filters.exclude),
@@ -939,13 +982,16 @@ export async function searchProducts(input = {}, options = {}) {
   let found = null;
   let attempt = null;
   let facets = null;
-  for (const step of relaxationPlan(clauses, query)) {
+  const relaxSteps = relaxationPlan(clauses, query, {
+    allowPriceRelax: Boolean(applied.brand) && args.offset === 0
+  });
+  for (const step of relaxSteps) {
     const options = {
       query: step.query,
       vector: step.query ? vector : null,
       clauses: step.clauses,
       sort,
-      priceRange: args.filters.price,
+      priceRange: step.relaxed.includes("price") ? null : args.filters.price,
       limit: args.limit,
       offset: args.offset,
       withFacets: args.offset === 0 && !facets
@@ -997,7 +1043,7 @@ export async function searchProducts(input = {}, options = {}) {
     })
     .filter(Boolean);
 
-  const products =
+  let products =
     applied.applicable_offer && applied.price
       ? loadedProducts.filter((product) =>
           (product.variants || []).some((variant) => {
@@ -1014,6 +1060,31 @@ export async function searchProducts(input = {}, options = {}) {
   // DISABLED with the keyword tiers in queryCandidates: "related" meant no product contains the query words.
   // const related = Boolean(attempt?.query && keywordCount === 0);
   const related = Boolean(attempt?.query && found.relevance && !found.relevance.keywordConfident);
+
+  // Fuzzy ("related") results are checked by the LLM judge; only the products it keeps are shown.
+  // The judge never adds products, and a failed call shows nothing rather than unverified matches.
+  let judgeVerified = false;
+  let judgeRejected = false;
+  if (related && products.length) {
+    const checked = products.length;
+    const verdict = await judgeSearchCandidates({
+      shopperMessage: options.shopperMessage,
+      query: attempt.query,
+      applied,
+      candidates: products,
+      conversationId: options.conversationId
+    });
+    if (verdict) {
+      judgeVerified = true;
+      products = products.filter((_, i) => verdict.keep.has(i));
+      debug.judge = { checked, kept: products.length, reason: verdict.reason };
+    } else {
+      products = [];
+      debug.judge = { checked, failed: true };
+    }
+    judgeRejected = !products.length;
+  }
+
   const keywordOnPage = hits.filter((hit) => hit._match === "keyword").length;
   const mixed =
     attempt?.query && keywordCount > 0 && keywordOnPage > 0 && keywordOnPage < hits.length
@@ -1027,16 +1098,20 @@ export async function searchProducts(input = {}, options = {}) {
   if (priceSpan) debug.priceSpanWithoutBudget = priceSpan;
 
   const matchQuality = !products.length ? "none" : relaxed.length ? "relaxed" : related ? "related" : "exact";
+  // The cart is only for products that matched exactly, or that the judge verified.
+  const cartAllowed = products.length > 0 && relaxed.length === 0 && (!related || judgeVerified);
+  const priceNote = relaxed.includes("price") && products.length ? priceRelaxNote(applied, products) : null;
   return {
     result: {
       status: "success",
       source: "search_product",
       search_stage: searchStage,
       match_quality: matchQuality,
+      cart_allowed: cartAllowed,
       relaxed_filters: relaxed,
       applied: { query: attempt?.query ?? query, sort, filters: applied },
       ...(facets ? { facets } : {}),
-      note: resultNote({
+      note: priceNote ?? (judgeRejected ? JUDGE_REJECTED_NOTE : null) ?? resultNote({
         relaxed,
         brand,
         requestedBrand: null,

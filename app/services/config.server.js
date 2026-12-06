@@ -105,7 +105,15 @@ export const AppConfig = {
         ? "sessionStorage"
         : "localStorage",
     /** Number of recent messages to send to the LLM (keeps context window small and focused) */
-    maxHistoryMessages: Number(process.env.CHAT_MAX_HISTORY_MESSAGES || 5)
+    maxHistoryMessages: Number(process.env.CHAT_MAX_HISTORY_MESSAGES || 5),
+    /**
+     * Intent router: LLM classifies intent, then scopes tools + mode hint.
+     * Set INTENT_ROUTER_ENABLED=false to always expose the full tool list.
+     * Classification is LLM-only (no regex). On LLM failure, defaults to browse.
+     */
+    intentRouterEnabled: process.env.INTENT_ROUTER_ENABLED !== "false",
+    /** Timeout for the classifier LLM call (ms). */
+    intentRouterLlmTimeoutMs: Number(process.env.INTENT_ROUTER_LLM_TIMEOUT_MS || 4000)
   },
 
   /**

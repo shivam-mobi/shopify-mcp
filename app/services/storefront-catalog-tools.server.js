@@ -5,7 +5,14 @@
 import { getLocalProductDetails } from "./product-search/product-cards.server.js";
 
 const LOOKUP_CATALOG_NAME = "lookup_catalog";
+const GET_PRODUCT_NAME = "get_product";
 const GET_PRODUCT_DETAILS = "get_product_details";
+
+/** Shopify catalog tools hidden so the LLM uses local search_product / get_product_details. */
+const HIDDEN_SHOPIFY_CATALOG_TOOL_NAMES = new Set([
+  LOOKUP_CATALOG_NAME,
+  GET_PRODUCT_NAME
+]);
 
 function toolResult(payload) {
   const text = JSON.stringify(payload);
@@ -73,9 +80,11 @@ export function isStorefrontCatalogTool(toolName) {
   return toolName === GET_PRODUCT_DETAILS;
 }
 
-/** Hide MCP lookup_catalog so the LLM only uses get_product_details. */
+/** Hide Shopify get_product / lookup_catalog so the LLM uses local catalog tools. */
 export function filterLookupCatalogForLlm(tools = []) {
-  return tools.filter((tool) => tool?.name !== LOOKUP_CATALOG_NAME);
+  return tools.filter(
+    (tool) => !HIDDEN_SHOPIFY_CATALOG_TOOL_NAMES.has(tool?.name)
+  );
 }
 
 export async function callStorefrontCatalogTool(toolName, toolArgs = {}) {

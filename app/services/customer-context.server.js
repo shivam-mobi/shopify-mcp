@@ -198,7 +198,7 @@ export function buildCustomerContextHintMessage(profile = {}) {
     "Use their first name naturally when you know it — briefly, not as the whole greeting. " +
       "If only last name is known, you may use it politely. " +
       "If no name is known, skip the name. " +
-      "For hi/hello greetings, briefly offer help finding products, checking the cart, and answering store questions. " +
+      "For hi/hello greetings, always greet them back first (e.g. \"Hi!\" or \"Hi {name}!\"), then briefly offer help finding products, checking the cart, and answering store questions. " +
       "Do NOT say \"AI-powered shopping assistant\" — the chat UI already shows that. " +
       "Never use long generic lines like \"How can I assist you today\". " +
       "Do not ask for their name at welcome unless needed for shipping or orders."
@@ -304,15 +304,16 @@ export function buildGreetingHintMessage(userMessage, profile = {}) {
 
   const firstName = normalizeCustomerName(profile.firstName);
   const nameHint = firstName
-    ? `You may start with "Hi ${firstName}!" then the assistant line. `
-    : "Do not invent or ask for a name. ";
+    ? `Start with "Hi ${firstName}!" `
+    : 'Start with a warm "Hi!" or "Hello!" Do not invent or ask for a name. ';
 
   return {
     role: "system",
     content:
-      "The customer sent a simple greeting. Reply in 1-2 short sentences only. " +
+      "The customer sent a simple greeting. Be friendly, not curt. " +
       nameHint +
-      "Mention you help find products, manage the cart, and answer store questions. " +
+      "Then in the same short reply, offer help finding products, managing the cart, or answering store questions. " +
+      "Keep it to 1-2 short sentences total. " +
       "Do NOT say \"AI-powered shopping assistant\" or \"I'm your AI-powered shopping assistant\" — the chat UI already shows that. " +
       "Do NOT say 'How can I assist you today' or other long generic support lines. " +
       "Do not call tools for a plain greeting."

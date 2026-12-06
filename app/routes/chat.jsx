@@ -10,19 +10,11 @@ import {
   getCustomerAccountUrls as getCustomerAccountUrlsFromDb,
   getConversationCartId,
   getConversationCustomerProfile,
-  getConversationCatalogPaginationCursor,
-  getConversationSummary,
-  getConversationMemoryState,
-  setConversationSummary
+  getConversationCatalogPaginationCursor
 } from "../db.server";
 import AppConfig from "../services/config.server";
 import { createSseStream } from "../services/streaming.server";
 import { createLlmService } from "../services/llm.server";
-import {
-  assistantText,
-  messagesNotInMemory,
-  updateShopperMemory
-} from "../services/conversation-memory.server";
 import { createToolService, normalizeCatalogSearchArgs } from "../services/tool.server";
 import {
   applyStoredCatalogPaginationCursor,
@@ -70,7 +62,8 @@ import {
 import {
   getSearchProductTools,
   isSearchProductTool,
-  callSearchProductTool
+  callSearchProductTool,
+  findBlockedCartVariant
 } from "../services/product-search/search-product-tool.server.js";
 import { logEmptyToolResultIfNeeded } from "../services/tool-empty-log.server.js";
 import { storeToolEmptyResultLog } from "../db.server.js";
@@ -82,6 +75,7 @@ import {
   buildGreetingHintMessage,
   extractAssistantText
 } from "../services/customer-context.server.js";
+import { routeChatTurn } from "../services/intent-router.server.js";
 
 function recentShopperSearchText(conversationHistory = [], currentMessage = "") {
   const texts = [];
@@ -514,15 +508,29 @@ async function handleChatSession({
     const customerContextHint = buildCustomerContextHintMessage(customerProfile);
     const greetingHint = buildGreetingHintMessage(userMessage, customerProfile);
 
+    // Supervisor: classify ONLY this message (no chat history) → scope tools for the turn.
+    const routed = await routeChatTurn({
+      userMessage,
+      tools: allTools,
+      conversationId
+    });
+    const toolsForTurn = routed.tools;
+    console.log(
+      `[chat] intent router: intent=${routed.intent} reason=${routed.reason} ` +
+        `source=${routed.source || "n/a"} ` +
+        `matched=${(routed.matched || []).join(",") || "none"} ` +
+        `tools=${toolsForTurn.length}/${allTools.length} enabled=${routed.enabled}`
+    );
+
     // Retain only the most recent messages (default: last 5 messages)
-    // and extract a concise summary of older turns so context memory is preserved without token bloat.
+    // so context stays within the token budget without a separate memory LLM call.
     const totalLoadedMessages = conversationHistory.length;
     const maxMessages = AppConfig.chat?.maxHistoryMessages || 5;
     const { recent, older } = trimToRecentMessages(conversationHistory, maxMessages);
     conversationHistory = recent;
 
-    // Merge customer, cart, LLM shopper memory, and turn-specific hints
-    // into a unified system context instead of polluting the message history with pseudo-user turns.
+    // Merge customer, cart, and turn-specific hints into a unified system context
+    // instead of polluting the message history with pseudo-user turns.
     const systemContextSections = [];
     if (customerContextHint?.content) {
       systemContextSections.push(`### Customer Context:\n${customerContextHint.content}`);
@@ -530,13 +538,6 @@ async function handleChatSession({
     if (activeCartContext?.content) {
       systemContextSections.push(`### Cart Context:\n${activeCartContext.content}`);
     }
-
-    // Running shopper memory from the separate LLM call after each turn (searches, preferences, cart).
-    const savedMemory = await getConversationSummary(conversationId);
-    if (savedMemory) {
-      systemContextSections.push(`### Shopper Memory (earlier in this conversation):\n${savedMemory}`);
-    }
-
     if (shippingAddressHint?.content) {
       systemContextSections.push(`### Shipping Address Hint:\n${shippingAddressHint.content}`);
     }
@@ -546,11 +547,14 @@ async function handleChatSession({
     if (greetingHint?.content) {
       systemContextSections.push(`### Greeting Hint:\n${greetingHint.content}`);
     }
+    if (routed.modeHint) {
+      systemContextSections.push(routed.modeHint);
+    }
     const systemContext = systemContextSections.join("\n\n");
 
     if (totalLoadedMessages > conversationHistory.length) {
       console.log(
-        `[chat] context window optimized: trimmed from ${totalLoadedMessages} to ${conversationHistory.length} messages (last ~${maxMessages}; ${older.length} older turns covered by shopper memory)`
+        `[chat] context window optimized: trimmed from ${totalLoadedMessages} to ${conversationHistory.length} messages (last ~${maxMessages}; dropped ${older.length} older turns)`
       );
     }
 
@@ -559,18 +563,20 @@ async function handleChatSession({
     // When a tool already showed the apology via tool_error SSE, stop the turn
     // so the LLM does not repeat the same message as a second assistant bubble.
     let stopAfterToolError = false;
-    const turnToolCalls = [];
-    let finalReplyText = "";
+    // Policy tool already returned — next LLM round is text-only (no re-search).
+    let policyToolDoneThisTurn = false;
 
     while (finalMessage.stop_reason !== "end_turn") {
       let cartMutatedThisTurn = false;
       let lastCartMutationResponse = null;
+      const toolsThisRound =
+        routed.intent === "policy" && policyToolDoneThisTurn ? [] : toolsForTurn;
 
       finalMessage = await llmService.streamConversation(
         {
           messages: conversationHistory,
           promptType,
-          tools: allTools,
+          tools: toolsThisRound,
           conversationId,
           systemContext
         },
@@ -585,9 +591,6 @@ async function handleChatSession({
 
           // Handle complete messages
           onMessage: (message) => {
-            const replyText = assistantText(message.content);
-            if (replyText) finalReplyText = replyText;
-
             conversationHistory.push({
               role: message.role,
               content: message.content
@@ -617,7 +620,6 @@ async function handleChatSession({
               toolArgs = normalizeCatalogSearchArgs(toolArgs);
               content.input = toolArgs;
             }
-            turnToolCalls.push({ name: toolName, input: toolArgs });
 
             if (isCatalogSearchToolName(toolName)) {
               if (llmRequestedCatalogPaginationCursor(toolArgs)) {
@@ -659,13 +661,33 @@ async function handleChatSession({
             // Route custom wrappers locally; keep Shopify MCP tools unchanged
             let toolUseResponse;
             try {
-              if (isStorePolicyTool(toolName)) {
+              const blockedVariantId =
+                toolName === "add_to_cart"
+                  ? findBlockedCartVariant(conversationId, currentMessageId, toolArgs)
+                  : null;
+              if (blockedVariantId) {
+                console.log("[chat] add_to_cart blocked: product not verified this turn", { blockedVariantId });
+                toolUseResponse = {
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify({
+                        success: false,
+                        blocked: true,
+                        message:
+                          "This product came from an unverified or over-budget search. Ask the shopper to confirm it before adding to the cart."
+                      })
+                    }
+                  ]
+                };
+              } else if (isStorePolicyTool(toolName)) {
                 console.log("[chat] knowledge/policy tool invoke", { toolName, toolArgs });
                 toolUseResponse = await callStorePolicyTool(toolName, toolArgs, {
                   conversationId,
                   messageId: currentMessageId,
                   userMessage
                 });
+                policyToolDoneThisTurn = true;
                 console.log("[chat] knowledge/policy tool success", { toolName });
               } else if (isCustomerAddressesTool(toolName)) {
                 console.log("[chat] customer addresses tool invoke", { toolName });
@@ -724,6 +746,7 @@ async function handleChatSession({
               ) {
                 toolUseResponse = await callSearchProductTool(toolArgs, {
                   conversationId,
+                  messageId: currentMessageId,
                   shopperMessage: userMessage,
                   shopperText: recentShopperSearchText(conversationHistory, userMessage)
                 });
@@ -895,55 +918,6 @@ async function handleChatSession({
         break;
       }
     }
-
-    // Not awaited: the shopper already has the reply; memory is ready for the next turn.
-    // Pass previous memory + only messages not yet folded into it (watermarked by message id).
-    (async () => {
-      try {
-        const state = await getConversationMemoryState(conversationId);
-        const latestHistory = await getConversationHistory(conversationId);
-        let pending = messagesNotInMemory(latestHistory, state.throughMessageId);
-
-        // Assistant saves are fire-and-forget; include this turn's reply if it is not in DB yet.
-        const last = pending[pending.length - 1];
-        const lastText = last ? assistantText(parseStoredMessageContent(last.content)) : "";
-        if (finalReplyText && lastText !== finalReplyText) {
-          pending = [
-            ...pending,
-            {
-              id: null,
-              role: "assistant",
-              content: JSON.stringify([
-                ...turnToolCalls.map((call, index) => ({
-                  type: "tool_use",
-                  id: `memory_tool_${index}`,
-                  name: call.name,
-                  input: call.input
-                })),
-                { type: "text", text: finalReplyText }
-              ])
-            }
-          ];
-        }
-
-        if (!pending.length) return;
-
-        const { memory, throughMessageId } = await updateShopperMemory({
-          conversationId,
-          previous: state.summary,
-          newMessages: pending
-        });
-        const lastIncludedId =
-          throughMessageId ||
-          [...latestHistory].reverse().find((message) => message?.id)?.id ||
-          null;
-        if (memory) {
-          await setConversationSummary(conversationId, memory, lastIncludedId);
-        }
-      } catch (error) {
-        console.error("[memory] update failed:", error?.message || error);
-      }
-    })();
 
     // Signal end of turn
     stream.sendMessage({ type: 'end_turn' });
@@ -1121,7 +1095,6 @@ function stripProductResultsBlocks(content) {
 /**
  * Retains approximately the last N messages (default: 5) while ensuring
  * tool-call pairs and message boundaries remain valid for the LLM.
- * Older turns are covered by the LLM shopper memory, not a JS action list.
  */
 function trimToRecentMessages(messages = [], maxMessages = 5) {
   if (!Array.isArray(messages) || messages.length === 0) {
@@ -1133,8 +1106,12 @@ function trimToRecentMessages(messages = [], maxMessages = 5) {
 
   let startIndex = messages.length - maxMessages;
 
-  // If the window starts on a 'tool' message, include the preceding 'assistant' tool caller
-  while (startIndex > 0 && messages[startIndex]?.role === "tool") {
+  // Stored tool results are user messages holding tool_result blocks. If the window starts on
+  // one, step back to the assistant message whose tool_use it answers.
+  const isToolResultMessage = (message) =>
+    Array.isArray(message?.content) &&
+    message.content.some((block) => block?.type === "tool_result");
+  while (startIndex > 0 && isToolResultMessage(messages[startIndex])) {
     startIndex -= 1;
   }
 

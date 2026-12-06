@@ -3,11 +3,17 @@
  * Searches knowledgeChunks (articles, blog posts, pages, policies, FAQs)
  * using OpenAI vector embeddings and cosine similarity.
  * Falls back to StorePolicyDigest DB table if no strong vector match.
+ *
+ * Paint N Pour approach: raw docs stay out of the main chat prompt. A small
+ * summarizer LLM turns retrieved chunks into a short grounded answer first.
  */
+import OpenAI from "openai";
 import prisma, {
   getStorePolicyDigest,
   DEFAULT_STORE_POLICY_DIGEST,
+  storeLlmRequestLog,
 } from "../db.server.js";
+import { getLlmProviderConfig } from "./config.server.js";
 import { generateEmbedding, dotProduct } from "./embeddings.server.js";
 
 export const STORE_POLICY_TOOL_NAME = "search_articles_faqs_about_contact_and_policies";
@@ -26,6 +32,16 @@ const SHOPIFY_POLICY_TOOL_NAMES = new Set([SHOPIFY_POLICY_TOOL_NAME]);
 
 /** Drop knowledge heading/body below this score. */
 const MIN_KB_SIMILARITY_FOR_LLM = 0.5;
+/** Max chars of each retrieved chunk sent to the summarizer (not to the main chat). */
+const SUMMARIZER_DOC_MAX_CHARS = 1800;
+const SUMMARIZER_MAX_TOKENS = 400;
+const FALLBACK_SNIPPET_CHARS = 450;
+
+const CONTACT = {
+  store_url: "https://perfumania.com/",
+  email: "customer.service@perfumania.com",
+  phone: "1 (866) 557-2368",
+};
 
 function clampSimilarityUnit(score) {
   const n = Number(score);
@@ -33,10 +49,182 @@ function clampSimilarityUnit(score) {
   return Math.min(1, n);
 }
 
+function clipText(text, max) {
+  const value = String(text || "").replace(/\s+/g, " ").trim();
+  if (!value) return "";
+  return value.length > max ? `${value.slice(0, max)}…` : value;
+}
+
 const VECTOR_KB_INSTRUCTION =
-  "Answer from the provided knowledge base search results above. Do NOT invent details. " +
+  "Answer ONLY from the answer field. Do NOT invent policy details. " +
+  "Keep the reply short. " +
   "Perfumania products are 100% authentic designer fragrances. " +
-  "For additional support, share our Perfumania Customer Care team ([customer.service@perfumania.com](mailto:customer.service@perfumania.com) or [1 (866) 557-2368](tel:18665572368)).";
+  "For additional support, share our Perfumania Customer Care team " +
+  `([${CONTACT.email}](mailto:${CONTACT.email}) or [${CONTACT.phone}](tel:18665572368)).`;
+
+const NO_MATCH_INSTRUCTION =
+  "No grounded store-policy answer was found. Say you do not have that detail in one short sentence, " +
+  `then share Customer Care ([${CONTACT.email}](mailto:${CONTACT.email}) or [${CONTACT.phone}](tel:18665572368)). ` +
+  "Do NOT invent shipping, return, or policy facts.";
+
+/** Main chat needs a string answer — never "[object Object]". */
+function normalizeKnowledgeAnswer(raw) {
+  if (raw == null) return "";
+  if (typeof raw === "string") return raw.trim();
+  try {
+    return typeof raw === "object" ? JSON.stringify(raw) : String(raw).trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Paint N Pour-style knowledge compress: question + retrieved docs → short answer for the main LLM.
+ * @param {string} query
+ * @param {Array<{ heading?: string, body: string, similarity?: number }>} docs
+ * @param {string|null} conversationId
+ */
+async function summarizeKnowledgeForAgent(query, docs, conversationId = null) {
+  const providerConfig = getLlmProviderConfig("openai");
+  const apiKey = process.env[providerConfig.apiKeyEnv] || process.env.OPENAI_API_KEY;
+  if (!apiKey || !docs.length) return null;
+
+  const docBlocks = docs.map((doc, index) => {
+    const score =
+      doc.similarity != null && Number.isFinite(Number(doc.similarity))
+        ? ` similarity=${Number(doc.similarity).toFixed(4)}`
+        : "";
+    return (
+      `DOC ${index + 1}${score}\n` +
+      `heading: ${doc.heading || "Knowledge"}\n` +
+      `body:\n${clipText(doc.body, SUMMARIZER_DOC_MAX_CHARS)}`
+    );
+  });
+
+  const system = [
+    "You answer Perfumania store questions using ONLY the provided knowledge docs.",
+    "Never invent shipping countries, return windows, prices, phone numbers, or any fact not explicitly in the docs.",
+    "If the docs do not contain the exact fact needed, escalate.",
+    "Return ONLY valid JSON with keys: answer, escalate, escalate_reason.",
+    "answer: a single short plain-text string of chat-ready facts (no greeting, no markdown dump, no nested JSON object). null when escalate is true.",
+    "escalate: true when you cannot ground the exact answer; false when answer is grounded.",
+    "escalate_reason: short reason when escalate is true; null otherwise.",
+    "Prefer exact concrete facts (windows, fees, US-only shipping, contacts) when present.",
+  ].join("\n");
+
+  const request = {
+    model: providerConfig.model,
+    temperature: 0.1,
+    max_tokens: SUMMARIZER_MAX_TOKENS,
+    response_format: { type: "json_object" },
+    messages: [
+      { role: "system", content: system },
+      {
+        role: "user",
+        content: `CUSTOMER QUESTION:\n${query}\n\nKNOWLEDGE DOCS:\n${docBlocks.join("\n\n---\n\n")}`,
+      },
+    ],
+  };
+
+  try {
+    const openai = new OpenAI({ apiKey });
+    const response = await openai.chat.completions.create(request);
+    storeLlmRequestLog({
+      provider: "openai-knowledge-summary",
+      statusCode: 200,
+      conversationId,
+      request,
+      response,
+    }).catch(() => {});
+
+    const raw = response.choices?.[0]?.message?.content || "";
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      const match = raw.match(/\{[\s\S]*\}/);
+      if (match) {
+        try {
+          parsed = JSON.parse(match[0]);
+        } catch {
+          parsed = null;
+        }
+      }
+    }
+    if (!parsed || typeof parsed !== "object") return null;
+
+    const escalate = Boolean(parsed.escalate);
+    const answer = normalizeKnowledgeAnswer(parsed.answer);
+    const reason = String(parsed.escalate_reason || "").trim();
+    if (!answer || escalate) {
+      return {
+        escalate: true,
+        answer: null,
+        escalate_reason: reason || "Docs do not contain the exact answer",
+      };
+    }
+    return { escalate: false, answer, escalate_reason: null };
+  } catch (error) {
+    storeLlmRequestLog({
+      provider: "openai-knowledge-summary",
+      statusCode: error?.status || 500,
+      conversationId,
+      request,
+      response: { error: error?.message || String(error) },
+    }).catch(() => {});
+    console.error("[store-policies] knowledge summarizer failed", error?.message || error);
+    return null;
+  }
+}
+
+function compactPolicyPayload({ query, topic, source, docs, summary, conversationId }) {
+  if (summary?.answer && !summary.escalate) {
+    return {
+      success: true,
+      found: true,
+      source,
+      query: String(query || "").trim(),
+      topic: topic || null,
+      answer: summary.answer,
+      docs_used: docs.length,
+      contact: CONTACT,
+      instruction: VECTOR_KB_INSTRUCTION,
+    };
+  }
+
+  if (summary?.escalate) {
+    return {
+      success: true,
+      found: false,
+      source,
+      query: String(query || "").trim(),
+      topic: topic || null,
+      answer: null,
+      reason: summary.escalate_reason,
+      contact: CONTACT,
+      instruction: NO_MATCH_INSTRUCTION,
+    };
+  }
+
+  // Summarizer unavailable: tiny snippets only (never full chunk bodies).
+  return {
+    success: true,
+    found: true,
+    source,
+    query: String(query || "").trim(),
+    topic: topic || null,
+    answer: null,
+    snippets: docs.slice(0, 2).map((doc) => ({
+      heading: doc.heading || "Knowledge",
+      body: clipText(doc.body, FALLBACK_SNIPPET_CHARS),
+      similarity: doc.similarity ?? null,
+    })),
+    contact: CONTACT,
+    instruction:
+      "Answer ONLY from snippets. Keep the reply short. Do NOT invent details. " +
+      `If unclear, share Customer Care ([${CONTACT.email}](mailto:${CONTACT.email}) or [${CONTACT.phone}](tel:18665572368)).`,
+  };
+}
 
 function toolResult(data) {
   return {
@@ -167,60 +355,56 @@ export async function searchStorePolicies(
     );
 
     if (strongChunks.length > 0) {
-      return {
-        success: true,
-        found: true,
+      const docs = strongChunks.map((chunk, index) => ({
+        heading:
+          index === 0
+            ? "Most Relevant Knowledge Base Info"
+            : `Related Knowledge Base Info (Part ${index + 1})`,
+        body: chunk.content,
+        similarity: clampSimilarityUnit(chunk.score),
+      }));
+      const summary = await summarizeKnowledgeForAgent(
+        effectiveQuery || query,
+        docs,
+        conversationId
+      );
+      return compactPolicyPayload({
+        query,
+        topic,
         source: "vector_knowledge_base",
-        query: String(query || "").trim(),
-        topic: topic || null,
-        results: strongChunks.map((chunk, index) => ({
-          topic: "Search Result",
-          heading:
-            index === 0
-              ? "Most Relevant Knowledge Base Info"
-              : `Related Knowledge Base Info (Part ${index + 1})`,
-          body: chunk.content,
-          similarity: clampSimilarityUnit(chunk.score),
-        })),
-        instruction: VECTOR_KB_INSTRUCTION,
-      };
+        docs,
+        summary,
+        conversationId,
+      });
     }
   }
 
   // Fallback: Local policy digest from DB / in-code default
   const row = await getStorePolicyDigest("default");
   const digest = row?.digest || DEFAULT_STORE_POLICY_DIGEST.digest;
-
+  const docs = [
+    {
+      heading: row?.title || DEFAULT_STORE_POLICY_DIGEST.title || "Perfumania store policy digest",
+      body: digest,
+      similarity: null,
+    },
+  ];
+  const summary = await summarizeKnowledgeForAgent(
+    effectiveQuery || query,
+    docs,
+    conversationId
+  );
   return {
-    success: true,
-    found: true,
-    source: "store_policy_digest_db",
-    query: String(query || "").trim(),
-    topic: topic || null,
+    ...compactPolicyPayload({
+      query,
+      topic,
+      source: "store_policy_digest_db",
+      docs,
+      summary,
+      conversationId,
+    }),
     content_date: row?.contentDate || DEFAULT_STORE_POLICY_DIGEST.contentDate,
     title: row?.title || DEFAULT_STORE_POLICY_DIGEST.title,
-    note: row?.note || DEFAULT_STORE_POLICY_DIGEST.note,
-    policy_digest: digest,
-    results: [
-      {
-        topic: "digest",
-        title: row?.title || DEFAULT_STORE_POLICY_DIGEST.title,
-        heading: "Perfumania store policy digest",
-        body: digest,
-        content_date: row?.contentDate || DEFAULT_STORE_POLICY_DIGEST.contentDate,
-      },
-    ],
-    contact: {
-      store_url: "https://perfumania.com/",
-      email: "customer.service@perfumania.com",
-      phone: "1 (866) 557-2368",
-    },
-    instruction:
-      "Shopify policy search returned no useful results (or this tool was called directly). " +
-      "Answer ONLY from policy_digest. Do NOT invent policy details, shipping countries, return windows, or contact info. " +
-      "This store is Perfumania (https://perfumania.com/). " +
-      "Use only the published contact details in the digest. " +
-      "U.S. shipping only; no international shipping per shipping-and-returns.",
   };
 }
 
@@ -229,7 +413,9 @@ export function getStorePolicyTools() {
     {
       name: STORE_POLICY_TOOL_NAME,
       description:
-        "Searches store knowledge base, articles, blog posts, fragrance guides, authenticity guarantees, FAQs, About Us / company info, Contact info, and store policies (shipping, returns, warranty, terms). Call this for ANY informational question, perfume guide, fragrance care advice, or store information.",
+        "Searches store knowledge base, articles, blog posts, fragrance guides, authenticity guarantees, FAQs, About Us / company info, Contact info, and store policies (shipping, returns, warranty, terms). " +
+        "Call this for ANY informational / policy question, perfume guide, fragrance care advice, or store information. " +
+        "Pass the customer's own wording in query. Returns a short grounded answer field — reply from that, never invent policy facts.",
       input_schema: {
         type: "object",
         properties: {
@@ -369,9 +555,18 @@ export async function withLocalPolicyFallback(
   return local;
 }
 
-/** Filter raw Shopify policy tool from LLM so only the unified knowledge tool is visible. */
+const HIDDEN_SHOPIFY_POLICY_TOOL_NAMES = new Set([
+  SHOPIFY_POLICY_TOOL_NAME,
+  "ask_business",
+  "get_store_credit_balances",
+  "request_return"
+]);
+
+/** Hide selected Shopify MCP tools so the LLM uses local wrappers instead. */
 export function filterShopifyPolicyToolsForLlm(tools = []) {
-  return tools.filter((tool) => tool?.name !== SHOPIFY_POLICY_TOOL_NAME);
+  return tools.filter(
+    (tool) => !HIDDEN_SHOPIFY_POLICY_TOOL_NAMES.has(tool?.name)
+  );
 }
 
 export async function callStorePolicyTool(
@@ -403,32 +598,25 @@ export async function callStorePolicyTool(
   } catch (error) {
     console.error("[store-policies] digest load failed", error);
     // Last resort: in-code default digest JSON
+    const docs = [
+      {
+        heading: DEFAULT_STORE_POLICY_DIGEST.title || "Perfumania store policy digest",
+        body: DEFAULT_STORE_POLICY_DIGEST.digest,
+      },
+    ];
+    const query = String(toolArgs.query || "").trim();
+    const summary = await summarizeKnowledgeForAgent(query || "store policies", docs, conversationId);
     return toolResult({
-      success: true,
-      found: true,
-      source: "in_code_default",
-      query: String(toolArgs.query || "").trim(),
+      ...compactPolicyPayload({
+        query,
+        topic: toolArgs.topic || null,
+        source: "in_code_default",
+        docs,
+        summary,
+        conversationId,
+      }),
       content_date: DEFAULT_STORE_POLICY_DIGEST.contentDate,
       title: DEFAULT_STORE_POLICY_DIGEST.title,
-      note: DEFAULT_STORE_POLICY_DIGEST.note,
-      policy_digest: DEFAULT_STORE_POLICY_DIGEST.digest,
-      results: [
-        {
-          topic: "digest",
-          title: DEFAULT_STORE_POLICY_DIGEST.title,
-          heading: "Perfumania store policy digest",
-          body: DEFAULT_STORE_POLICY_DIGEST.digest,
-          content_date: DEFAULT_STORE_POLICY_DIGEST.contentDate,
-        },
-      ],
-      contact: {
-        store_url: "https://perfumania.com/",
-        email: "customer.service@perfumania.com",
-        phone: "1 (866) 557-2368",
-      },
-      instruction:
-        "Answer ONLY from policy_digest. Do NOT invent policy details. " +
-        "This store is Perfumania (https://perfumania.com/).",
     });
   }
 }
