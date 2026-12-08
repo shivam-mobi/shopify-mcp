@@ -16,6 +16,7 @@
     "sync:pages": "node scripts/sync-pages.js",
     "sync:policies": "node scripts/sync-policies.js",
     "sync:products": "node scripts/sync-products.js",
+    "shopify:upsert-token": "node scripts/upsert-shopify-token.js",
     "embed:products": "node scripts/embed-products.js",
     "embed:products:tags-collections": "node scripts/embed-products-with-tags-collections.js",
     "query:log": "node scripts/generate-queries-from-log.js",

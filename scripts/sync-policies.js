@@ -1,10 +1,13 @@
 import { PrismaClient } from "@prisma/client";
 import dotenv from "dotenv";
+import {
+  getAdminAccessToken,
+  hasShopifyTokenRow
+} from "../app/services/shopify-admin-auth.server.js";
 
 const prisma = new PrismaClient();
 dotenv.config();
 
-const SHOPIFY_ADMIN_ACCESS_TOKEN = process.env.SHOPIFY_ADMIN_ACCESS_TOKEN;
 const STOREFRONT_PRIVATE_ACCESS_TOKEN = process.env.STOREFRONT_PRIVATE_ACCESS_TOKEN;
 const STOREFRONT_URL = process.env.STOREFRONT_URL || "https://perfumania.com";
 const SHOPIFY_STORE_DOMAIN =
@@ -64,8 +67,12 @@ function chunkText(text, chunkSize = 2000, overlap = 500) {
  * Uses Admin GraphQL, with automatic fallback to Storefront GraphQL
  */
 async function fetchPolicies() {
-  // 1. Try Admin GraphQL API first
-  if (SHOPIFY_ADMIN_ACCESS_TOKEN) {
+  // 1. Try Admin GraphQL API first (DB refresh token or env fallback)
+  const hasAdminAuth =
+    (await hasShopifyTokenRow(SHOPIFY_STORE_DOMAIN)) ||
+    Boolean(process.env.SHOPIFY_ADMIN_ACCESS_TOKEN?.trim());
+
+  if (hasAdminAuth) {
     try {
       const query = `query { 
         shop { 
@@ -81,14 +88,26 @@ async function fetchPolicies() {
         } 
       }`;
 
-      const response = await fetch(`https://${SHOPIFY_STORE_DOMAIN}/admin/api/2024-10/graphql.json`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Shopify-Access-Token": SHOPIFY_ADMIN_ACCESS_TOKEN,
-        },
-        body: JSON.stringify({ query }),
-      });
+      const fetchOnce = async (forceRefresh = false) => {
+        const accessToken = await getAdminAccessToken({
+          shop: SHOPIFY_STORE_DOMAIN,
+          forceRefresh
+        });
+        return fetch(`https://${SHOPIFY_STORE_DOMAIN}/admin/api/2024-10/graphql.json`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Shopify-Access-Token": accessToken
+          },
+          body: JSON.stringify({ query })
+        });
+      };
+
+      let response = await fetchOnce(false);
+      if (response.status === 401) {
+        console.warn("[sync-policies] Shopify 401 — force-refreshing token and retrying once");
+        response = await fetchOnce(true);
+      }
 
       const json = await response.json();
       if (!json.errors && json.data?.shop?.shopPolicies) {
@@ -156,7 +175,9 @@ async function fetchPolicies() {
     return policies;
   }
 
-  throw new Error("Neither SHOPIFY_ADMIN_ACCESS_TOKEN nor STOREFRONT_PRIVATE_ACCESS_TOKEN was able to fetch policies.");
+  throw new Error(
+    "Neither Admin OAuth/token nor STOREFRONT_PRIVATE_ACCESS_TOKEN was able to fetch policies."
+  );
 }
 
 async function main() {
@@ -164,8 +185,14 @@ async function main() {
   console.log(`Store Domain: ${SHOPIFY_STORE_DOMAIN}`);
   console.log(`Storefront URL: ${STOREFRONT_URL}`);
 
-  if (!SHOPIFY_ADMIN_ACCESS_TOKEN && !STOREFRONT_PRIVATE_ACCESS_TOKEN) {
-    console.error("Error: Neither SHOPIFY_ADMIN_ACCESS_TOKEN nor STOREFRONT_PRIVATE_ACCESS_TOKEN is set in .env");
+  const hasAdminAuth =
+    (await hasShopifyTokenRow(SHOPIFY_STORE_DOMAIN)) ||
+    Boolean(process.env.SHOPIFY_ADMIN_ACCESS_TOKEN?.trim());
+
+  if (!hasAdminAuth && !STOREFRONT_PRIVATE_ACCESS_TOKEN) {
+    console.error(
+      "Error: No Admin token (shopify_tokens / SHOPIFY_ADMIN_ACCESS_TOKEN) and no STOREFRONT_PRIVATE_ACCESS_TOKEN"
+    );
     process.exit(1);
   }
 

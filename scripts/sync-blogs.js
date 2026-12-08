@@ -1,10 +1,10 @@
 import { PrismaClient } from "@prisma/client";
 import dotenv from "dotenv";
+import { getAdminAccessToken } from "../app/services/shopify-admin-auth.server.js";
 
 const prisma = new PrismaClient();
 dotenv.config();
 
-const SHOPIFY_ADMIN_ACCESS_TOKEN = process.env.SHOPIFY_ADMIN_ACCESS_TOKEN;
 const STOREFRONT_URL = process.env.STOREFRONT_URL || "https://perfumania.com";
 const SHOPIFY_STORE_DOMAIN =
   process.env.SHOPIFY_STORE_DOMAIN ||
@@ -79,17 +79,29 @@ async function fetchArticles(after = null) {
     } 
   }`;
 
-  const response = await fetch(`https://${SHOPIFY_STORE_DOMAIN}/admin/api/2024-10/graphql.json`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Shopify-Access-Token": SHOPIFY_ADMIN_ACCESS_TOKEN,
-    },
-    body: JSON.stringify({
-      query,
-      variables: { after, filter: "published_status:published" },
-    }),
-  });
+  const fetchOnce = async (forceRefresh = false) => {
+    const accessToken = await getAdminAccessToken({
+      shop: SHOPIFY_STORE_DOMAIN,
+      forceRefresh
+    });
+    return fetch(`https://${SHOPIFY_STORE_DOMAIN}/admin/api/2024-10/graphql.json`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Shopify-Access-Token": accessToken
+      },
+      body: JSON.stringify({
+        query,
+        variables: { after, filter: "published_status:published" }
+      })
+    });
+  };
+
+  let response = await fetchOnce(false);
+  if (response.status === 401) {
+    console.warn("[sync-blogs] Shopify 401 — force-refreshing token and retrying once");
+    response = await fetchOnce(true);
+  }
 
   const json = await response.json();
   if (json.errors) {
@@ -183,8 +195,14 @@ async function main() {
   let totalSkipped = 0;
   let articles = [];
 
-  // Try Admin API first
-  let useAdmin = Boolean(SHOPIFY_ADMIN_ACCESS_TOKEN);
+  // Try Admin API first (DB refresh token or env fallback)
+  let useAdmin = false;
+  try {
+    await getAdminAccessToken({ shop: SHOPIFY_STORE_DOMAIN });
+    useAdmin = true;
+  } catch {
+    useAdmin = false;
+  }
   if (useAdmin) {
     try {
       console.log("Attempting to fetch articles via Shopify Admin API...");

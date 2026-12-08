@@ -31,6 +31,20 @@ model Session {
   emailVerified Boolean?  @default(false)
 }
 
+/// Expiring Shopify Admin OAuth token pair (access + refresh), same pattern as perfumania-node2.
+model ShopifyToken {
+  shop             String   @id @db.VarChar(255)
+  accessToken      String   @map("access_token") @db.Text
+  accessExpiresAt  DateTime @map("access_expires_at")
+  refreshToken     String   @map("refresh_token") @db.Text
+  refreshExpiresAt DateTime @map("refresh_expires_at")
+  scope            String?  @db.Text
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@map("shopify_tokens")
+}
+
 model CustomerToken {
   id              String    @id
   conversationId  String

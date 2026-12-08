@@ -329,26 +329,38 @@ export function extractFragranceMetafields(product) {
 
 async function adminGraphql(query, variables = {}) {
   const { shop } = getStorefrontConfig();
-  const token = process.env.SHOPIFY_ADMIN_ACCESS_TOKEN || "";
-  if (!shop || !token) return null;
+  if (!shop) return null;
 
-  const endpoint = `https://${shop}/admin/api/${STOREFRONT_API_VERSION}/graphql.json`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Shopify-Access-Token": token
-    },
-    body: JSON.stringify({ query, variables })
-  });
-  const json = await response.json().catch(() => ({}));
-  if (Array.isArray(json.errors) && json.errors.length) {
-    console.warn(
-      "[storefront-api] admin",
-      json.errors.map((e) => e.message).join("; ")
-    );
+  try {
+    const { getAdminAccessToken } = await import("./shopify-admin-auth.server.js");
+    const fetchOnce = async (forceRefresh = false) => {
+      const token = await getAdminAccessToken({ shop, forceRefresh });
+      return fetch(`https://${shop}/admin/api/${STOREFRONT_API_VERSION}/graphql.json`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Shopify-Access-Token": token
+        },
+        body: JSON.stringify({ query, variables })
+      });
+    };
+
+    let response = await fetchOnce(false);
+    if (response.status === 401) {
+      response = await fetchOnce(true);
+    }
+    const json = await response.json().catch(() => ({}));
+    if (Array.isArray(json.errors) && json.errors.length) {
+      console.warn(
+        "[storefront-api] admin",
+        json.errors.map((e) => e.message).join("; ")
+      );
+    }
+    return json.data || null;
+  } catch (error) {
+    console.warn("[storefront-api] admin token unavailable:", error?.message || error);
+    return null;
   }
-  return json.data || null;
 }
 
 /**

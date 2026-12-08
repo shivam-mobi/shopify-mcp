@@ -366,21 +366,26 @@ export async function fetchAndSyncArticleById(articleId) {
     : `gid://shopify/Article/${articleId}`;
 
   const shopifyStoreDomain = process.env.SHOPIFY_STORE_DOMAIN;
-  const adminToken = process.env.SHOPIFY_ADMIN_ACCESS_TOKEN;
-  if (!shopifyStoreDomain || !adminToken) {
-    console.error("[KnowledgeSync] Missing SHOPIFY_STORE_DOMAIN or SHOPIFY_ADMIN_ACCESS_TOKEN");
+  if (!shopifyStoreDomain) {
+    console.error("[KnowledgeSync] Missing SHOPIFY_STORE_DOMAIN");
     return;
   }
 
   try {
-    const response = await fetch(`https://${shopifyStoreDomain}/admin/api/2024-10/graphql.json`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Shopify-Access-Token": adminToken,
-      },
-      body: JSON.stringify({
-        query: `query GetArticle($id: ID!) {
+    const { getAdminAccessToken } = await import("./shopify-admin-auth.server.js");
+    const fetchOnce = async (forceRefresh = false) => {
+      const adminToken = await getAdminAccessToken({
+        shop: shopifyStoreDomain,
+        forceRefresh
+      });
+      return fetch(`https://${shopifyStoreDomain}/admin/api/2024-10/graphql.json`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Shopify-Access-Token": adminToken
+        },
+        body: JSON.stringify({
+          query: `query GetArticle($id: ID!) {
           article(id: $id) {
             id
             title
@@ -390,9 +395,15 @@ export async function fetchAndSyncArticleById(articleId) {
             blog { handle }
           }
         }`,
-        variables: { id: normalizedId },
-      }),
-    });
+          variables: { id: normalizedId }
+        })
+      });
+    };
+
+    let response = await fetchOnce(false);
+    if (response.status === 401) {
+      response = await fetchOnce(true);
+    }
 
     const json = await response.json();
     const article = json?.data?.article;
@@ -440,21 +451,26 @@ export async function fetchAndSyncPageById(pageId) {
     : `gid://shopify/Page/${pageId}`;
 
   const shopifyStoreDomain = process.env.SHOPIFY_STORE_DOMAIN;
-  const adminToken = process.env.SHOPIFY_ADMIN_ACCESS_TOKEN;
-  if (!shopifyStoreDomain || !adminToken) {
-    console.error("[KnowledgeSync] Missing SHOPIFY_STORE_DOMAIN or SHOPIFY_ADMIN_ACCESS_TOKEN");
+  if (!shopifyStoreDomain) {
+    console.error("[KnowledgeSync] Missing SHOPIFY_STORE_DOMAIN");
     return;
   }
 
   try {
-    const response = await fetch(`https://${shopifyStoreDomain}/admin/api/2024-10/graphql.json`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Shopify-Access-Token": adminToken,
-      },
-      body: JSON.stringify({
-        query: `query GetPage($id: ID!) {
+    const { getAdminAccessToken } = await import("./shopify-admin-auth.server.js");
+    const fetchOnce = async (forceRefresh = false) => {
+      const adminToken = await getAdminAccessToken({
+        shop: shopifyStoreDomain,
+        forceRefresh
+      });
+      return fetch(`https://${shopifyStoreDomain}/admin/api/2024-10/graphql.json`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Shopify-Access-Token": adminToken
+        },
+        body: JSON.stringify({
+          query: `query GetPage($id: ID!) {
           page(id: $id) {
             id
             title
@@ -462,9 +478,15 @@ export async function fetchAndSyncPageById(pageId) {
             body
           }
         }`,
-        variables: { id: normalizedId },
-      }),
-    });
+          variables: { id: normalizedId }
+        })
+      });
+    };
+
+    let response = await fetchOnce(false);
+    if (response.status === 401) {
+      response = await fetchOnce(true);
+    }
 
     const json = await response.json();
     const page = json?.data?.page;

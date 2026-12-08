@@ -13,20 +13,30 @@ import { join } from "path";
 import { randomUUID } from "crypto";
 import { PrismaClient } from "@prisma/client";
 import dotenv from "dotenv";
+import {
+  getAdminAccessToken,
+  getConfiguredShopDomain
+} from "../app/services/shopify-admin-auth.server.js";
 
 dotenv.config();
 
 const prisma = new PrismaClient();
 
-const SHOPIFY_ADMIN_ACCESS_TOKEN = process.env.SHOPIFY_ADMIN_ACCESS_TOKEN;
 const STOREFRONT_URL = (process.env.STOREFRONT_URL || "https://perfumania.com").replace(
   /\/+$/,
   ""
 );
-const SHOPIFY_STORE_DOMAIN =
-  process.env.SHOPIFY_STORE_DOMAIN ||
-  (STOREFRONT_URL.includes("://") ? new URL(STOREFRONT_URL).hostname : STOREFRONT_URL) ||
-  "perfumania-tfo.myshopify.com";
+const SHOPIFY_STORE_DOMAIN = (() => {
+  try {
+    return getConfiguredShopDomain();
+  } catch {
+    return (
+      process.env.SHOPIFY_STORE_DOMAIN ||
+      (STOREFRONT_URL.includes("://") ? new URL(STOREFRONT_URL).hostname : STOREFRONT_URL) ||
+      "perfumania-tfo.myshopify.com"
+    );
+  }
+})();
 const API_VERSION = process.env.SHOPIFY_ADMIN_API_VERSION || "2025-07";
 const GRAPHQL_URL = `https://${SHOPIFY_STORE_DOMAIN}/admin/api/${API_VERSION}/graphql.json`;
 // 25 products with nested collections/images/variants/metaobjects scored 1184 (Shopify max 1000).
@@ -582,14 +592,26 @@ async function shopifyGraphql(query, variables = {}, { retries = 5 } = {}) {
     let statusCode = 0;
     let json = {};
     try {
-      const response = await fetch(GRAPHQL_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Shopify-Access-Token": SHOPIFY_ADMIN_ACCESS_TOKEN
-        },
-        body: JSON.stringify(request)
-      });
+      const fetchOnce = async (forceRefresh = false) => {
+        const accessToken = await getAdminAccessToken({
+          shop: SHOPIFY_STORE_DOMAIN,
+          forceRefresh
+        });
+        return fetch(GRAPHQL_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Shopify-Access-Token": accessToken
+          },
+          body: JSON.stringify(request)
+        });
+      };
+
+      let response = await fetchOnce(false);
+      if (response.status === 401) {
+        console.warn("[sync-products] Shopify 401 — force-refreshing token and retrying once");
+        response = await fetchOnce(true);
+      }
       statusCode = response.status;
       json = await response.json().catch(() => ({}));
       const durationMs = Date.now() - started;
@@ -1298,8 +1320,16 @@ async function main() {
   if (args.limit) console.log(`Limit: ${args.limit}`);
   if (args.handle) console.log(`Handle: ${args.handle}`);
 
-  if (!SHOPIFY_ADMIN_ACCESS_TOKEN) {
-    console.error("Error: SHOPIFY_ADMIN_ACCESS_TOKEN is not set in .env");
+  try {
+    await getAdminAccessToken({ shop: SHOPIFY_STORE_DOMAIN });
+  } catch (error) {
+    console.error(
+      "Error: no Admin access token available.",
+      error?.message || error
+    );
+    console.error(
+      "Install via /shopify/install?shop=... or set SHOPIFY_ADMIN_ACCESS_TOKEN as fallback."
+    );
     process.exit(1);
   }
 

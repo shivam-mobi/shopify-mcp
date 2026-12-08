@@ -1,0 +1,136 @@
+{
+  "at": "2026-12-07T06:16:05.782Z",
+  "request": {
+    "filters": {
+      "brand": "Creed"
+    }
+  },
+  "shopperText": "Show me women's perfumes from Gucci under $100.\nDo you have any perfumes from Creed?",
+  "debug": {
+    "parsed": {
+      "query": "",
+      "sort": "relevance",
+      "filters": {
+        "gender": null,
+        "kids": false,
+        "brand": "Creed",
+        "productType": "",
+        "fragranceFamily": "",
+        "scentType": "",
+        "notes": [],
+        "categories": [],
+        "applicableOffer": null,
+        "onSale": false,
+        "exclude": [],
+        "price": null
+      },
+      "limit": 10,
+      "offset": 0
+    },
+    "query": "",
+    "sort": "relevance",
+    "genderFromMessage": null,
+    "categoryHandles": [],
+    "filter": [
+      "in_stock = true",
+      "brand = \"Creed\""
+    ],
+    "attempts": [
+      {
+        "query": "",
+        "relaxed": [],
+        "filter": [
+          "in_stock = true",
+          "brand = \"Creed\""
+        ],
+        "keywordTop": null,
+        "semanticTop": null,
+        "threshold": null,
+        "tiers": null,
+        "totalHits": 5,
+        "ms": 23
+      }
+    ],
+    "embedding": false,
+    "hits": [
+      {
+        "id": "ec45e4c7-6d11-421b-9cd4-694bc81df518",
+        "title": "Aventus Cologne",
+        "score": 1
+      },
+      {
+        "id": "80b2aea6-5bcc-4689-9a06-e320d9d1ec99",
+        "title": "Green Irish Tweed Cologne",
+        "score": 1
+      },
+      {
+        "id": "cc4530da-93fd-4f9c-b12b-1e0db6e6a9b3",
+        "title": "Silver Mountain Water",
+        "score": 1
+      },
+      {
+        "id": "406938f1-d6b5-47ab-a2de-bfa0b796f4a3",
+        "title": "Millesime Imperial Cologne",
+        "score": 1
+      },
+      {
+        "id": "cbf47afe-d6d6-4b7d-a374-08d9ced1e3af",
+        "title": "Love In White Perfume",
+        "score": 1
+      }
+    ]
+  },
+  "error": null,
+  "response": {
+    "search_stage": "browse",
+    "match_quality": "exact",
+    "relaxed_filters": [],
+    "applied": {
+      "query": "",
+      "sort": "relevance",
+      "filters": {
+        "brand": "Creed"
+      }
+    },
+    "note": null,
+    "pagination": {
+      "cursor": null,
+      "has_next_page": false,
+      "total_count": 5,
+      "limit": 10,
+      "offset": 0
+    },
+    "products": [
+      {
+        "id": "gid://shopify/Product/4466976850053",
+        "title": "Aventus Cologne",
+        "brand": "Creed",
+        "score": 1
+      },
+      {
+        "id": "gid://shopify/Product/4466976784517",
+        "title": "Green Irish Tweed Cologne",
+        "brand": "Creed",
+        "score": 1
+      },
+      {
+        "id": "gid://shopify/Product/4466976718981",
+        "title": "Silver Mountain Water",
+        "brand": "Creed",
+        "score": 1
+      },
+      {
+        "id": "gid://shopify/Product/4466976751749",
+        "title": "Millesime Imperial Cologne",
+        "brand": "Creed",
+        "score": 1
+      },
+      {
+        "id": "gid://shopify/Product/4466997592197",
+        "title": "Love In White Perfume",
+        "brand": "Creed",
+        "score": 1
+      }
+    ]
+  }
+}
