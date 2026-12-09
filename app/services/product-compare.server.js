@@ -26,7 +26,7 @@ function toVariantGid(variantId) {
 
 export const PRODUCT_LISTING_CART_INSTRUCTION =
   "When the customer asks to add the first product, first card, #1, or top matching product, " +
-  "call add_to_cart with first_product_variant_id from THIS tool result only (position 1 in the list). " +
+  "call manage_cart action 'add' with items[{ variant_id: first_product_variant_id }] from THIS tool result only (position 1 in the list). " +
   "For 'add product #2' or 'second one', use the product where position=2 and pass its variant_id. " +
   "If the customer message includes variant_id: gid://shopify/ProductVariant/..., use THAT exact variant_id — do not substitute another product. " +
   "Match by products[].title when they name a product — titles are for matching only, never list them in chat. " +

@@ -847,7 +847,7 @@ async function handleChatSession({
                   toolArgs
                 );
 
-                if (isCartMutationTool(toolName) && !toolUseResponse?.error) {
+                if (isCartMutationTool(toolName, toolArgs) && !toolUseResponse?.error) {
                   cartMutatedThisTurn = true;
                   lastCartMutationResponse = toolUseResponse;
                 }

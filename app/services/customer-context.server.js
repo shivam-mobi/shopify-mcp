@@ -227,7 +227,7 @@ export function buildCustomerContextHintMessage(profile = {}) {
   } else {
     parts.push(
       "Cart and checkout: available for guests — no sign-in required. " +
-        "When they ask what is in the cart / show cart / checkout, ALWAYS call get_my_cart. " +
+        "When they ask what is in the cart / show cart / checkout, ALWAYS call manage_cart with action 'view'. " +
         "NEVER say the cart requires login or that they must sign in to view cart. " +
         "Saved shipping addresses: NOT available for guests (get_customer_addresses is not in your tools). " +
         "If they ask to show or use saved addresses, reply in 1-2 short friendly sentences: " +

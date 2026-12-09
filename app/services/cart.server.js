@@ -277,7 +277,7 @@ function buildPreservedCartUpdate({
   conversationId = null
 }) {
   const cart = {
-    line_items: lineItems
+    line_items: withoutAutoGiftQuantities(lineItems, existingCart?.line_items, conversationId)
   };
 
   const context = pickNonEmptyObject(incomingCart.context, existingCart?.context);
@@ -327,8 +327,65 @@ function buildPreservedCartUpdate({
 }
 
 /**
+ * Shopify auto-adds free gifts (e.g. "Gift With Purchase") as their own $0 line.
+ * Re-sending that variant in update_cart turns it into a paid line and Shopify adds
+ * another free one, so gift quantities are subtracted before writing.
+ * A $0 line whose variant also has a paid line (same-variant Buy X Get Y) is kept.
+ */
+function withoutAutoGiftQuantities(lineItems = [], existingLines = [], conversationId = null) {
+  const giftQtyByVariant = autoGiftQuantitiesByVariant(existingLines);
+  if (!giftQtyByVariant.size || !Array.isArray(lineItems)) {
+    return lineItems;
+  }
+
+  const skipped = [];
+  const result = [];
+  for (const line of lineItems) {
+    const variantId = normalizeProductVariantId(line?.item?.id);
+    const giftQty = variantId ? giftQtyByVariant.get(variantId) || 0 : 0;
+    if (!giftQty) {
+      result.push(line);
+      continue;
+    }
+    const qty = Math.max(0, (Number(line.quantity) || 0) - giftQty);
+    skipped.push({ variantId, giftQty, sentQty: qty });
+    if (qty > 0) {
+      result.push({ ...line, quantity: qty });
+    }
+  }
+
+  if (skipped.length) {
+    console.log("[cart] skipped auto-gift line quantities", { conversationId, skipped });
+  }
+  return result;
+}
+
+function autoGiftQuantitiesByVariant(existingLines = []) {
+  const lines = Array.isArray(existingLines) ? existingLines : [];
+  const paidVariants = new Set();
+  const giftQty = new Map();
+
+  for (const line of lines) {
+    const variantId = normalizeProductVariantId(line?.item?.id || line?.variant_id);
+    if (!variantId) continue;
+    const subtotal = lineAmountOf(line, "subtotal");
+    const total = lineAmountOf(line, "total");
+    if (subtotal > 0 && total === 0) {
+      giftQty.set(variantId, (giftQty.get(variantId) || 0) + Math.max(1, Number(line.quantity) || 1));
+    } else {
+      paidVariants.add(variantId);
+    }
+  }
+
+  for (const variantId of paidVariants) {
+    giftQty.delete(variantId);
+  }
+  return giftQty;
+}
+
+/**
  * Build discounts for cart PUT. Omit entirely when nothing valid is applied,
- * so rejected codes are not carried forward on the next add_to_cart.
+ * so rejected codes are not carried forward on the next cart add.
  */
 function resolvePreservedDiscounts(incomingDiscounts = null, existingDiscounts = null) {
   if (incomingDiscounts && Object.prototype.hasOwnProperty.call(incomingDiscounts, "codes")) {
@@ -1393,9 +1450,8 @@ export function buildActiveCartContextMessage(cartId) {
   return {
     role: "system",
     content:
-      "This conversation has an active cart. Use add_to_cart (one product via variant_id, or multiple via items[] in ONE call), " +
-      "remove_from_cart (one product), update_cart_items (qty/remove for multiple cart lines), clear_my_cart (remove all), get_my_cart, " +
-      "set_cart_shipping, remove_cart_shipping, apply_discount_code — NOT create_cart, update_cart, or get_cart."
+      "This conversation has an active cart. Use manage_cart (action add / view / update / clear; add several products via items[] in ONE call), " +
+      "manage_cart_shipping (action set / remove), apply_discount_code — NOT create_cart, update_cart, or get_cart."
   };
 }
 

@@ -51,7 +51,7 @@ export function getCustomerAddressTools() {
         "If unclear whether they want products or addresses, ask a short clarifying question — do NOT call this tool. " +
         "A compact address select UI appears after this tool — do NOT paste full address lists in your reply. " +
         "Prefer the default address when they say \"use my address\" or \"default\". " +
-        "After they pick one, pass fields into set_cart_shipping — do not invent addresses.",
+        "After they pick one, pass fields into manage_cart_shipping action:'set' — do not invent addresses.",
       input_schema: {
         type: "object",
         properties: {
@@ -133,7 +133,7 @@ export async function callCustomerAddressesTool(
       instruction:
         addresses.length > 0
           ? "Saved addresses are shown in the UI select. Prefer is_default=true when the customer does not specify which one. " +
-            "When they choose one (or describe one), map fields into set_cart_shipping " +
+            "When they choose one (or describe one), map fields into manage_cart_shipping action:'set' " +
             "(street_address, address_locality, address_region, postal_code, address_country, names, phone). " +
             "Do not invent addresses. Do not paste the address book into chat text."
           : "No saved addresses on file. Ask the customer to enter a shipping address, or add one in their Shopify account."

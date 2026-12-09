@@ -40,15 +40,20 @@ const TOOL_FAILURE_USER_MESSAGE = AppConfig.errorMessages.toolFailure;
 const SHIPPING_ASK_LIST_TEXT =
   "1. First Name\n2. Last Name\n3. Phone Number\n4. Email (optional)\n5. Street Address\n6. City\n7. State/Region\n8. Postal Code\n9. Country";
 
-export const CART_MUTATION_TOOL_NAMES = new Set([
-  "add_to_cart",
-  "remove_from_cart",
-  "update_cart_items",
-  "clear_my_cart"
-]);
+export const MANAGE_CART = "manage_cart";
+export const MANAGE_CART_SHIPPING = "manage_cart_shipping";
 
-export function isCartMutationTool(toolName) {
-  return CART_MUTATION_TOOL_NAMES.has(toolName);
+const MANAGE_CART_MUTATION_ACTIONS = new Set(["add", "update", "clear"]);
+
+export function isCartMutationTool(toolName, toolArgs = {}) {
+  return (
+    toolName === MANAGE_CART &&
+    MANAGE_CART_MUTATION_ACTIONS.has(normalizeAction(toolArgs?.action))
+  );
+}
+
+function normalizeAction(action) {
+  return String(action || "").trim().toLowerCase();
 }
 
 const RATE_LIMIT_CUSTOMER_INSTRUCTION =
@@ -68,46 +73,46 @@ const RAW_CART_TOOL_NAMES = new Set([
 ]);
 
 export const CART_WRAPPER_TOOL_NAMES = [
-  "add_to_cart",
-  "remove_from_cart",
-  "update_cart_items",
-  "get_my_cart",
-  "set_cart_shipping",
-  "remove_cart_shipping",
-  "clear_my_cart",
+  MANAGE_CART,
+  MANAGE_CART_SHIPPING,
   "apply_discount_code"
 ];
 
 export function getCartWrapperTools() {
   return [
     {
-      name: "add_to_cart",
+      name: MANAGE_CART,
       description:
-        "Add product(s) to the customer's cart (or increase qty). Always keeps existing cart items. " +
-        "ONE product: pass variant_id (+ optional quantity). " +
-        "MULTIPLE products (e.g. first two, #1 and #3, add these): pass items[] ONCE with each variant_id — " +
-        "do NOT call add_to_cart repeatedly. " +
-        "variant_id must come from the latest catalog products[] (gid://shopify/ProductVariant/...). " +
-        "If the customer message includes variant_id: gid://..., use that EXACT id. " +
-        "When they name a product, match products[].title and use that row's variant_id. " +
-        "For qty changes/removes on products ALREADY in the cart, prefer update_cart_items. " +
-        "Server handles merge — never call create_cart or update_cart directly.",
+        "All cart actions in one tool. Pick ONE action:\n" +
+        "- add: put products in the cart (buy / add / put in cart). items[] with variant_id from the latest catalog products[] " +
+        "(gid://shopify/ProductVariant/...) and optional quantity to add (default 1). Several products → ONE call with all of them in items[]. " +
+        "If the customer message includes variant_id: gid://..., use that EXACT id. When they name a product, match products[].title and use that row's variant_id. " +
+        "Existing cart items are always kept.\n" +
+        "- view: show cart contents, totals, and checkout link. Use for show cart / checkout / proceed / pay / checkout link.\n" +
+        "- update: change products ALREADY in the cart — one or many in ONE call. " +
+        "Per product in items[]: quantity_delta:-1 to reduce by one ('remove one', 'decrease qty'), " +
+        "remove:true to delete that product entirely, quantity for an exact final qty, quantity_delta:+N to increase. " +
+        "Use adjust_all_delta for 'increase/decrease every product'.\n" +
+        "- clear: empty the whole cart (remove all / empty cart / start over).\n" +
+        "Never call this tool in a loop — put every product in one items[]. Never call create_cart or update_cart directly.",
       input_schema: {
         type: "object",
         properties: {
-          variant_id: {
+          action: {
             type: "string",
+            enum: ["add", "view", "update", "clear"],
             description:
-              "Single ProductVariant GID (use this OR items[], not both required). From latest catalog results."
+              "add = new products to cart, view = show cart, update = change products already in cart, clear = empty cart"
           },
-          quantity: {
+          adjust_all_delta: {
             type: "integer",
-            description: "Quantity to add for single variant_id (default 1)"
+            description:
+              "update only. Add this amount to EVERY cart line qty (1 = +1 each, -1 = -1 each). Lines that reach 0 are removed."
           },
           items: {
             type: "array",
             description:
-              "Add several products in ONE call. Each entry needs variant_id from the latest catalog result.",
+              "add / update. One entry per product. add: variant_id from the latest catalog results. update: variant_id from the current cart.",
             items: {
               type: "object",
               properties: {
@@ -115,119 +120,36 @@ export function getCartWrapperTools() {
                   type: "string",
                   description: "Shopify ProductVariant GID"
                 },
-                quantity: {
-                  type: "integer",
-                  description: "Quantity to add for this variant (default 1)"
-                }
-              },
-              required: ["variant_id"]
-            }
-          }
-        }
-      }
-    },
-    {
-      name: "remove_from_cart",
-      description:
-        "Reduce quantity or remove ONE specific product line. Do NOT use for remove-all / empty-cart — use clear_my_cart instead. " +
-        "Do NOT use for multiple products — use update_cart_items once instead. " +
-        "DEFAULT reduces quantity by 1 (does NOT remove the whole line). " +
-        "For 'reduce 1 qty' / 'remove one' / 'decrease quantity': pass quantity:1 (or omit quantity — default is 1). " +
-        "ONLY to delete one product entirely (customer names one product), pass remove_all:true. " +
-        "Use variant_id if known, otherwise product_title.",
-      input_schema: {
-        type: "object",
-        properties: {
-          variant_id: {
-            type: "string",
-            description: "ProductVariant GID to remove or reduce"
-          },
-          product_title: {
-            type: "string",
-            description: "Product title or distinctive words (year/make/model) if variant_id unknown"
-          },
-          quantity: {
-            type: "integer",
-            description:
-              "How many units to subtract. Default 1. Example: cart qty 2 + quantity:1 → leaves qty 1."
-          },
-          remove_all: {
-            type: "boolean",
-            description:
-              "Set true ONLY to remove the entire product line from the cart. Do not set this for quantity reduce requests."
-          }
-        }
-      }
-    },
-    {
-      name: "update_cart_items",
-      description:
-        "Change MULTIPLE cart lines in ONE call (single Shopify cart update + checkout sync). " +
-        "Use when the customer wants to update more than one product: " +
-        "increase/decrease qty for each item, set several quantities, or remove several products. " +
-        "Prefer adjust_all_delta:+1 when they say increase qty for each / every product. " +
-        "Or pass items[] with variant_id (from cart/get_my_cart) plus quantity (absolute), " +
-        "quantity_delta (+/-), or remove:true / quantity:0 to delete that line. " +
-        "Do NOT call add_to_cart or remove_from_cart in a loop for multi-line changes. " +
-        "For emptying the entire cart, use clear_my_cart. For a single product only, prefer add_to_cart / remove_from_cart.",
-      input_schema: {
-        type: "object",
-        properties: {
-          adjust_all_delta: {
-            type: "integer",
-            description:
-              "Add this amount to EVERY current cart line qty (e.g. 1 = +1 each, -1 = -1 each). " +
-              "Lines that reach 0 are removed. Use alone or together with items[]."
-          },
-          items: {
-            type: "array",
-            description: "Per-line changes. Prefer variant_id from the current cart.",
-            items: {
-              type: "object",
-              properties: {
-                variant_id: {
-                  type: "string",
-                  description: "ProductVariant GID for a cart line"
-                },
                 product_title: {
                   type: "string",
-                  description: "Fallback match if variant_id unknown"
+                  description: "update only. Fallback match if variant_id unknown"
                 },
                 quantity: {
                   type: "integer",
                   description:
-                    "Absolute final quantity for this line. 0 removes the line. Prefer this when the customer gives an exact qty."
+                    "add: how many to add (default 1). update: exact final quantity for this line (0 removes the line)."
                 },
                 quantity_delta: {
                   type: "integer",
-                  description:
-                    "Relative change (+1 / -2). Ignored if quantity or remove is set."
+                  description: "update only. Relative change (+1 / -1). Ignored if quantity or remove is set."
                 },
                 remove: {
                   type: "boolean",
-                  description: "Set true to remove this entire product line"
+                  description: "update only. true to remove this entire product line"
                 }
               }
             }
           }
-        }
+        },
+        required: ["action"]
       }
     },
     {
-      name: "get_my_cart",
+      name: MANAGE_CART_SHIPPING,
       description:
-        "Show the current cart contents, totals, and checkout link for this conversation. " +
-        "Call this when the customer wants to checkout / proceed / pay / get the checkout link. " +
-        "If shipping is already on file, the server creates/refreshes checkout and returns checkout_url when Shopify allows it.",
-      input_schema: {
-        type: "object",
-        properties: {}
-      }
-    },
-    {
-      name: "set_cart_shipping",
-      description:
-        "Set or update shipping address on checkout (replaces any previous address). Keeps all cart products. " +
+        "Set or remove the shipping address on checkout. Keeps all cart products.\n" +
+        "action:\"remove\" clears the saved shipping address (remove / clear / delete my address) — pass no other fields.\n" +
+        "action:\"set\" sets or updates the address (replaces any previous address). " +
         "YOU convert the customer's free-text into structured fields when you can (name, phone, street, city, state, ZIP, country). " +
         "NEVER invent First/Last Name from street or building names (Cooper Square is NOT a person). NEVER invent or guess a phone number. " +
         "If the customer only sent an address line, pass address fields only — leave name/phone blank if missing. " +
@@ -239,7 +161,7 @@ export function getCartWrapperTools() {
         "Email is optional — pass it when the customer provides one. " +
         "When asking for missing shipping fields (2+ required items), use this EXACT list and always include item 4 Email (optional):\n" +
         SHIPPING_ASK_LIST_TEXT + "\n" +
-        "If the customer already gave an email, pass it on set_cart_shipping — do not wait until after the address is saved. " +
+        "If the customer already gave an email, pass it with action:\"set\" — do not wait until after the address is saved. " +
         "The server validates ALL required fields before Shopify — never call with blank fields you can fill yourself. " +
         "If success:false / shipping_saved:false, read issues[] and ask the customer ONLY for missing or invalid fields listed there. " +
         "If empty_cart:true, ask the customer to add a product to their cart first — do NOT show a generic error. " +
@@ -247,6 +169,11 @@ export function getCartWrapperTools() {
       input_schema: {
         type: "object",
         properties: {
+          action: {
+            type: "string",
+            enum: ["set", "remove"],
+            description: "set = save/update shipping address, remove = clear saved shipping address"
+          },
           address_text: {
             type: "string",
             description:
@@ -276,28 +203,8 @@ export function getCartWrapperTools() {
             type: "string",
             description: "Country (required). ISO 2-letter code (US not USA)."
           }
-        }
-      }
-    },
-    {
-      name: "remove_cart_shipping",
-      description:
-        "Remove the saved shipping address from checkout. Keeps cart products and the same checkout session. " +
-        "Use when the customer asks to remove, clear, or delete their shipping address. " +
-        "Do NOT call set_cart_shipping with empty fields.",
-      input_schema: {
-        type: "object",
-        properties: {}
-      }
-    },
-    {
-      name: "clear_my_cart",
-      description:
-        "Empty the entire cart in one call. Use when the customer says remove all products, remove everything, " +
-        "empty cart, clear cart, delete all items, or start over. Do NOT call remove_from_cart repeatedly for this.",
-      input_schema: {
-        type: "object",
-        properties: {}
+        },
+        required: ["action"]
       }
     },
     {
@@ -344,24 +251,42 @@ export async function callCartWrapperTool(
   context = {}
 ) {
   switch (toolName) {
-    case "add_to_cart":
-      return addToCart(mcpClient, conversationId, toolArgs);
-    case "remove_from_cart":
-      return removeFromCart(mcpClient, conversationId, toolArgs, context);
-    case "update_cart_items":
-      return updateCartItems(mcpClient, conversationId, toolArgs);
-    case "get_my_cart":
-      return getMyCart(mcpClient, conversationId);
-    case "set_cart_shipping":
-      return setCartShipping(mcpClient, conversationId, toolArgs, context);
-    case "remove_cart_shipping":
-      return removeCartShipping(mcpClient, conversationId);
-    case "clear_my_cart":
-      return clearMyCart(mcpClient, conversationId);
+    case MANAGE_CART:
+      return manageCart(mcpClient, conversationId, toolArgs);
+    case MANAGE_CART_SHIPPING:
+      return manageCartShipping(mcpClient, conversationId, toolArgs, context);
     case "apply_discount_code":
       return applyDiscountCode(mcpClient, conversationId, toolArgs);
     default:
       return toolError(`Unknown cart wrapper tool: ${toolName}`);
+  }
+}
+
+async function manageCart(mcpClient, conversationId, toolArgs = {}) {
+  const { action, ...rest } = toolArgs;
+  switch (normalizeAction(action)) {
+    case "add":
+      return addToCart(mcpClient, conversationId, rest);
+    case "view":
+      return getMyCart(mcpClient, conversationId);
+    case "update":
+      return updateCartItems(mcpClient, conversationId, rest);
+    case "clear":
+      return clearMyCart(mcpClient, conversationId);
+    default:
+      return toolError(`${MANAGE_CART} needs action "add", "view", "update", or "clear".`);
+  }
+}
+
+async function manageCartShipping(mcpClient, conversationId, toolArgs = {}, context = {}) {
+  const { action, ...address } = toolArgs;
+  switch (normalizeAction(action)) {
+    case "set":
+      return setCartShipping(mcpClient, conversationId, address, context);
+    case "remove":
+      return removeCartShipping(mcpClient, conversationId);
+    default:
+      return toolError(`${MANAGE_CART_SHIPPING} needs action "set" or "remove".`);
   }
 }
 
@@ -378,7 +303,7 @@ export function buildShippingAddressHintMessage(userMessage) {
 
   let content =
     "The customer's latest message contains a shipping address. " +
-    "Call set_cart_shipping with structured fields YOU convert (street, city, state, ZIP, country). ";
+    "Call manage_cart_shipping action:'set' with structured fields YOU convert (street, city, state, ZIP, country). ";
 
   if (addressOnly) {
     content +=
@@ -430,10 +355,10 @@ export function buildShippingEmailHintMessage(userMessage) {
     role: "system",
     content:
       `The customer wants to add or update email: ${email}. ` +
-      "If shipping is already on file, call set_cart_shipping with email and reuse saved name/phone/address fields (pass email only — server merges the rest). " +
+      "If shipping is already on file, call manage_cart_shipping action:'set' with email and reuse saved name/phone/address fields (pass email only — server merges the rest). " +
       "If required address fields are still missing, ask in ONE message using this EXACT numbered list (never omit item 4):\n" +
       `${SHIPPING_ASK_LIST_TEXT}\n` +
-      `Pass email: "${email}" on set_cart_shipping together with any address fields you already have — ` +
+      `Pass email: "${email}" on manage_cart_shipping action:'set' together with any address fields you already have — ` +
       "do NOT say email will be added only after the rest of the address is saved."
   };
 }
@@ -446,13 +371,13 @@ export function buildActiveCartWrapperContextMessage(cartId) {
   return {
     role: "system",
     content:
-      "This conversation has an active cart. Use add_to_cart for new products " +
-      "(ONE call with items[] when adding multiple; single variant_id for one product), " +
-      "remove_from_cart for ONE product or reduce that product's qty (NOT for remove-all), " +
-      "update_cart_items ONCE for multi-product qty changes or multi-product removes " +
-      "(e.g. increase each qty, set several qtys, remove several items — never loop add_to_cart), " +
-      "clear_my_cart to remove all products / empty cart, " +
-      "get_my_cart to show contents, set_cart_shipping to save address, remove_cart_shipping to clear address, " +
+      "This conversation has an active cart. Use manage_cart action:\"add\" for new products " +
+      "(ONE call with every product in items[]), " +
+      "manage_cart action:\"update\" ONCE with items[] to reduce, remove, or change qty of products already in the cart " +
+      "(one or many products — never loop), " +
+      "manage_cart action:\"clear\" to remove all products / empty cart, " +
+      "manage_cart action:\"view\" to show contents, " +
+      "manage_cart_shipping action:\"set\" to save address, action:\"remove\" to clear address, " +
       "apply_discount_code when they give a promo/coupon code. " +
       "Do NOT call create_cart, update_cart, or get_cart directly."
   };
@@ -509,13 +434,6 @@ function buildExpectedQtyByVariant(existingLineItems, requests) {
     expected.set(req.variantId, (expected.get(req.variantId) || 0) + req.qty);
   }
   return expected;
-}
-
-function allRequestedMet(lineItems, requests, expectedByVariant) {
-  return requests.every((req) => {
-    const expected = expectedByVariant.get(req.variantId) || req.qty;
-    return totalQtyForVariant(lineItems, req.variantId) >= expected;
-  });
 }
 
 function listAddedItemsFromCart(lineItems, requests) {
@@ -595,83 +513,59 @@ async function addToCart(mcpClient, conversationId, args = {}) {
 
   let verified = null;
   let verifiedCart = extractCartPayload(response);
+  if (!verifiedCart) {
+    verified = await fetchLiveCart(mcpClient, conversationId);
+    verifiedCart = verified?.cart || null;
+  }
 
-  // Coalesce duplicate Shopify lines and bump any short requested variants.
-  const needsCoalesce =
-    verifiedCart &&
-    (!allRequestedMet(verifiedCart.line_items, requests, expectedByVariant) ||
-      requests.some((req) => {
-        const lines = (verifiedCart.line_items || []).filter(
-          (line) => normalizeVariantId(line?.item?.id) === req.variantId
-        );
-        return lines.length > 1;
-      }));
-
-  if (needsCoalesce) {
-    const coalesced = mergeLineItems(verifiedCart.line_items || [], []);
-    for (const req of requests) {
-      const expected = expectedByVariant.get(req.variantId) || req.qty;
-      const target = coalesced.find(
+  let shortfalls = findAddShortfalls(verifiedCart?.line_items, requests, expectedByVariant);
+  const hasSplitRequestedLines = requests.some(
+    (req) =>
+      (verifiedCart?.line_items || []).filter(
         (line) => normalizeVariantId(line?.item?.id) === req.variantId
+      ).length > 1
+  );
+
+  // One retry: resend the cart exactly as Shopify returned it and add ONLY what is still
+  // missing. Products that already landed keep their quantity (never re-added).
+  if (verifiedCart && (shortfalls.length || hasSplitRequestedLines)) {
+    const retryLines = mergeLineItems(verifiedCart.line_items || [], []);
+    for (const { variantId, missingQty } of shortfalls) {
+      const target = retryLines.find(
+        (line) => normalizeVariantId(line?.item?.id) === variantId
       );
-      if (target && target.quantity < expected) {
-        target.quantity = expected;
-      } else if (!target) {
-        coalesced.push({ quantity: expected, item: { id: req.variantId } });
+      if (target) {
+        target.quantity += missingQty;
+      } else {
+        retryLines.push({ quantity: missingQty, item: { id: variantId } });
       }
     }
+
+    console.log("[cart-wrapper] add_to_cart retry", {
+      conversationId,
+      shortfalls,
+      hasSplitRequestedLines
+    });
+
     response = await updateCartLineItems(
       mcpClient,
       conversationId,
       live.cartId,
       verifiedCart,
-      coalesced
+      retryLines
     );
     verifiedCart = extractCartPayload(response) || verifiedCart;
-  }
+    shortfalls = findAddShortfalls(verifiedCart?.line_items, requests, expectedByVariant);
 
-  if (!allRequestedMet(verifiedCart?.line_items, requests, expectedByVariant)) {
-    verified = await fetchLiveCart(mcpClient, conversationId);
-    verifiedCart = verified?.cart || verifiedCart;
-
-    if (
-      verifiedCart &&
-      !allRequestedMet(verifiedCart.line_items, requests, expectedByVariant)
-    ) {
-      const coalesced = mergeLineItems(
-        [...(verifiedCart.line_items || []), ...newItems],
-        []
-      );
-      for (const req of requests) {
-        const expected = expectedByVariant.get(req.variantId) || req.qty;
-        const target = coalesced.find(
-          (line) => normalizeVariantId(line?.item?.id) === req.variantId
-        );
-        if (target && target.quantity < expected) {
-          target.quantity = expected;
-        }
-      }
-      response = await updateCartLineItems(
-        mcpClient,
-        conversationId,
-        live.cartId,
-        verifiedCart,
-        coalesced
-      );
+    if (shortfalls.length) {
       verified = await fetchLiveCart(mcpClient, conversationId);
-      verifiedCart = verified?.cart || extractCartPayload(response);
+      verifiedCart = verified?.cart || verifiedCart;
+      shortfalls = findAddShortfalls(verifiedCart?.line_items, requests, expectedByVariant);
     }
   }
 
-  const added = allRequestedMet(
-    verifiedCart?.line_items,
-    requests,
-    expectedByVariant
-  );
-  const missing = requests.filter((req) => {
-    const expected = expectedByVariant.get(req.variantId) || req.qty;
-    return totalQtyForVariant(verifiedCart?.line_items, req.variantId) < expected;
-  });
+  const missingIds = new Set(shortfalls.map((entry) => entry.variantId));
+  const addedRequests = requests.filter((req) => !missingIds.has(req.variantId));
 
   console.log("[cart-wrapper] add_to_cart", {
     conversationId,
@@ -679,18 +573,24 @@ async function addToCart(mcpClient, conversationId, args = {}) {
     before: beforeLines.length,
     merged: merged.length,
     after: verifiedCart?.line_items?.length || 0,
-    added,
-    missing,
+    added: addedRequests.map((req) => req.variantId),
+    missing: shortfalls,
     reFetched: Boolean(verified)
   });
 
-  if (!added) {
+  const unavailableItems = shortfalls.map(({ variantId, missingQty }) => ({
+    variant_id: variantId,
+    missing_quantity: missingQty
+  }));
+
+  if (!addedRequests.length) {
     const aggregated = sumQuantitiesByVariant(verifiedCart?.line_items || []);
     return toolResult({
       success: false,
       shipping_saved: false,
       added_items: [],
-      missing_variant_ids: missing.map((m) => m.variantId),
+      unavailable_items: unavailableItems,
+      missing_variant_ids: unavailableItems.map((item) => item.variant_id),
       items: Array.from(aggregated.values()).map((entry) => ({
         title: entry.title || "Product",
         quantity: entry.quantity,
@@ -699,10 +599,10 @@ async function addToCart(mcpClient, conversationId, args = {}) {
       issues: [
         requests.length === 1
           ? "Shopify did not add that product to the cart. It may be unavailable for purchase right now."
-          : "Shopify did not add all requested products. Some may be unavailable right now."
+          : "Shopify did not add the requested products. They may be unavailable right now."
       ],
       instruction:
-        "Some or all requested products were NOT added. Tell the customer clearly using issues[]. " +
+        "None of the requested products were added. Tell the customer clearly using issues[]. " +
         "Do NOT claim missing products are in the cart. Base any cart list ONLY on items[]."
     });
   }
@@ -713,6 +613,23 @@ async function addToCart(mcpClient, conversationId, args = {}) {
     verifiedCart,
     verified?.raw || response
   );
+
+  if (unavailableItems.length) {
+    return toolResult({
+      ...summary,
+      success: true,
+      partial: true,
+      added_items: listAddedItemsFromCart(verifiedCart?.line_items, addedRequests),
+      unavailable_items: unavailableItems,
+      missing_variant_ids: unavailableItems.map((item) => item.variant_id),
+      issues: ["Some requested products could not be added. They may be unavailable right now."],
+      instruction:
+        (summary.instruction ? `${summary.instruction} ` : "") +
+        "PARTIAL add: tell the customer which products were added (added_items[]) and which could not be added " +
+        "(unavailable_items[] — match variant_id to the product titles from the latest search). " +
+        "State quantities ONLY from items[]. Do NOT retry adding the unavailable products."
+    });
+  }
 
   return toolResult({
     ...summary,
@@ -725,124 +642,17 @@ async function addToCart(mcpClient, conversationId, args = {}) {
   });
 }
 
-async function removeFromCart(
-  mcpClient,
-  conversationId,
-  { variant_id, product_title, quantity, remove_all },
-  context = {}
-) {
-  const live = await fetchLiveCart(mcpClient, conversationId);
-  if (!live?.cart?.line_items?.length) {
-    return toolError("Cart is empty.");
-  }
-
-  const removeVariantId = resolveRemoveVariantId(live.cart.line_items, {
-    variant_id,
-    product_title
-  });
-
-  if (!removeVariantId) {
-    return toolError(
-      "Could not find that product in the cart. Call get_my_cart to list items, then retry with variant_id or a clearer product_title."
-    );
-  }
-
-  // Sum across Buy X Get Y split lines for this variant.
-  const coalesced = sumQuantitiesByVariant(live.cart.line_items);
-  const targetEntry = coalesced.get(removeVariantId);
-  const currentQty = Math.max(1, Number(targetEntry?.quantity) || 1);
-  const userMessage = String(context.userMessage || "");
-
-  // Default: reduce by 1. Full delete only with remove_all:true (or clear intent in user text).
-  const wantsFullRemove =
-    remove_all === true ||
-    (
-      quantity == null &&
-      /\b(remove|delete|take)\b/i.test(userMessage) &&
-      !/\b(reduce|decrease|qty|quantity|one less|minus)\b/i.test(userMessage) &&
-      /\b(product|item|from\s+(the\s+)?cart|entirely|completely|all)\b/i.test(userMessage)
-    );
-
-  const reduceBy = wantsFullRemove
-    ? currentQty
-    : Math.max(1, Number(quantity) || 1);
-  const nextQty = currentQty - reduceBy;
-
-  let lineItems;
-  if (nextQty <= 0) {
-    coalesced.delete(removeVariantId);
-    lineItems = Array.from(coalesced.values()).map((entry) => ({
-      quantity: entry.quantity,
-      item: { id: entry.item.id }
-    }));
-  } else {
-    coalesced.set(removeVariantId, {
-      quantity: nextQty,
-      item: { id: removeVariantId },
-      title: targetEntry?.title || "Product"
-    });
-    lineItems = Array.from(coalesced.values()).map((entry) => ({
-      quantity: entry.quantity,
-      item: { id: entry.item.id }
-    }));
-  }
-
-  const response = await updateCartLineItems(
-    mcpClient,
-    conversationId,
-    live.cartId,
-    live.cart,
-    lineItems
-  );
-
-  // Prefer update_cart payload; re-fetch only if Shopify response doesn't reflect the change.
-  let cartForSummary = extractCartPayload(response);
-  let rawForSummary = response;
-  const qtyAfter = totalQtyForVariant(cartForSummary?.line_items, removeVariantId);
-  const qtyMatches =
-    nextQty <= 0 ? qtyAfter === 0 : qtyAfter === Math.max(0, nextQty);
-
-  if (!qtyMatches) {
-    const verified = await fetchLiveCart(mcpClient, conversationId);
-    if (verified?.cart) {
-      cartForSummary = verified.cart;
-      rawForSummary = verified.raw;
+/** Requested variants whose cart quantity is still below what we expected after the add. */
+function findAddShortfalls(lineItems, requests, expectedByVariant) {
+  const shortfalls = [];
+  for (const req of requests) {
+    const expected = expectedByVariant.get(req.variantId) || req.qty;
+    const missingQty = expected - totalQtyForVariant(lineItems, req.variantId);
+    if (missingQty > 0) {
+      shortfalls.push({ variantId: req.variantId, missingQty: Math.min(missingQty, req.qty) });
     }
   }
-
-  console.log("[cart-wrapper] remove_from_cart", {
-    conversationId,
-    variantId: removeVariantId,
-    currentQty,
-    reduceBy,
-    nextQty: Math.max(0, nextQty),
-    wantsFullRemove,
-    remainingLines: lineItems.length,
-    reFetched: !qtyMatches,
-    userMessagePreview: userMessage.slice(0, 80)
-  });
-
-  const summary = await summarizeCartWithShipping(
-    mcpClient,
-    conversationId,
-    cartForSummary,
-    rawForSummary
-  );
-
-  const qtyInstruction =
-    nextQty <= 0
-      ? "Product was fully removed from the cart. Base your reply ONLY on the items list."
-      : `Quantity was reduced from ${currentQty} to ${nextQty}. Do NOT say the product was removed. Base your reply ONLY on the items list.`;
-
-  return toolResult({
-    ...summary,
-    action: nextQty <= 0 ? "removed_product" : "reduced_quantity",
-    variant_id: removeVariantId,
-    previous_quantity: currentQty,
-    removed_quantity: Math.min(reduceBy, currentQty),
-    new_quantity: Math.max(0, nextQty),
-    instruction: [qtyInstruction, summary.instruction].filter(Boolean).join(" ")
-  });
+  return shortfalls;
 }
 
 /**
@@ -964,7 +774,7 @@ async function updateCartItems(mcpClient, conversationId, toolArgs = {}) {
       success: false,
       issues: issues.length ? issues : ["No cart lines were changed."],
       instruction:
-        "Nothing changed. If products were not found, call get_my_cart then retry update_cart_items with exact variant_id values."
+        "Nothing changed. If products were not found, call manage_cart action:'view' then retry manage_cart action:'update' with exact variant_id values."
     });
   }
 
@@ -1045,7 +855,7 @@ async function updateCartItems(mcpClient, conversationId, toolArgs = {}) {
     issues: issues.length ? issues : undefined,
     instruction: [
       "Cart was updated in one bulk operation. State quantities ONLY from items[].",
-      "Summarize changes[] briefly. Do not call add_to_cart/remove_from_cart again for this request.",
+      "Summarize changes[] briefly. Do not call manage_cart again for this request.",
       issues.length ? `Note issues: ${issues.join("; ")}` : null,
       summary.instruction
     ]
@@ -1056,7 +866,7 @@ async function updateCartItems(mcpClient, conversationId, toolArgs = {}) {
 
 /**
  * After cart mutation tools finish in an assistant turn, inject one authoritative cart
- * snapshot from the last mutation tool payload (already synced) — no second get_my_cart.
+ * snapshot from the last mutation tool payload (already synced) — no second manage_cart view.
  */
 export async function appendFinalCartSnapshot(
   mcpClient,
@@ -1106,7 +916,7 @@ export async function appendFinalCartSnapshot(
   const content =
     "FINAL CART SNAPSHOT after cart updates in this turn. " +
     "When replying to the customer, state EVERY product quantity ONLY from snapshot.items[].quantity below. " +
-    "Ignore items[] from earlier add_to_cart/remove_from_cart/update_cart_items tool results in this same turn. " +
+    "Ignore items[] from earlier manage_cart tool results in this same turn. " +
     (hasItemDiscount
       ? "If an item has discount, mention that deal and use item.price (after discount), not original_price. "
       : "") +
@@ -1329,7 +1139,7 @@ async function getMyCart(mcpClient, conversationId) {
     return toolResult({
       success: true,
       empty: true,
-      message: "Cart is empty. Use add_to_cart when the customer chooses a product."
+      message: "Cart is empty. Use manage_cart action add when the customer chooses a product."
     });
   }
 
@@ -1496,7 +1306,7 @@ async function setCartShipping(mcpClient, conversationId, address, context = {})
       issues: ["Cart is empty. Add a product before setting a shipping address."],
       instruction:
         "The shipping address was NOT saved because the cart is empty. " +
-        "Ask the customer to add a product to their cart first, then call set_cart_shipping again. " +
+        "Ask the customer to add a product to their cart first, then call manage_cart_shipping action:'set' again. " +
         "Do NOT show a generic tool failure message."
     });
   }
@@ -3108,7 +2918,7 @@ async function summarizeCartWithShipping(
       instruction:
         "Cart update succeeded and shipping is on file, but checkout_url is not available yet. " +
         "Do NOT invent a checkout link. Tell the customer their cart was updated. " +
-        "If they ask to checkout/proceed, call get_my_cart to obtain checkout_url."
+        "If they ask to checkout/proceed, call manage_cart action:'view' to obtain checkout_url."
     };
   }
 
@@ -3185,7 +2995,7 @@ async function summarizeCartWithShipping(
       needs_checkout_link: true,
       instruction:
         "Cart is up to date and shipping is on file, but checkout_url is not available yet. " +
-        "Do NOT invent a checkout link. If the customer wants to pay, call get_my_cart."
+        "Do NOT invent a checkout link. If the customer wants to pay, call manage_cart action:'view'."
     };
   }
 
@@ -3325,7 +3135,7 @@ async function clearMyCart(mcpClient, conversationId) {
   await clearConversationCheckout(conversationId);
   await clearConversationShippingAddress(conversationId);
 
-  return toolResult({ success: true, message: "Cart cleared. Use add_to_cart to start a new cart." });
+  return toolResult({ success: true, message: "Cart cleared. Use manage_cart action add to start a new cart." });
 }
 
 function normalizeVariantId(id) {
@@ -3717,7 +3527,7 @@ function shippingValidationFailure(validation, address = {}) {
       : uniqueFailed.length > 0
         ? `Ask only for: ${uniqueFailed.join(", ")}. Email is optional — do not require it unless the customer wants order updates.`
         : "Ask the customer to fix the issues listed.",
-    "If a saved address exists, pass only the field the customer is updating on set_cart_shipping — the server fills the rest from saved shipping.",
+    "If a saved address exists, pass only the field the customer is updating on manage_cart_shipping action:'set' — the server fills the rest from saved shipping.",
     "Never say the address was saved."
   ];
 
