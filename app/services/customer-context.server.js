@@ -10,6 +10,18 @@ import {
   reconcileShopperForCustomer
 } from "../db.server";
 
+/** MCP tools hidden from the chat LLM tool list. */
+const HIDDEN_CUSTOMER_ACCOUNT_TOOL_NAMES = new Set([
+  "get_store_credit_balances",
+  "request_return",
+  "ask_business"
+]);
+
+/** Hide unused MCP tools from the prompt tool list. */
+export function filterCustomerAccountToolsForLlm(tools = []) {
+  return tools.filter((tool) => !HIDDEN_CUSTOMER_ACCOUNT_TOOL_NAMES.has(tool?.name));
+}
+
 export function normalizeCustomerName(value) {
   const trimmed = String(value || "").trim();
   return trimmed.length > 0 ? trimmed : null;
@@ -344,5 +356,6 @@ export default {
   getFallbackWelcomeMessage,
   isSimpleGreeting,
   buildGreetingHintMessage,
-  extractAssistantText
+  extractAssistantText,
+  filterCustomerAccountToolsForLlm
 };

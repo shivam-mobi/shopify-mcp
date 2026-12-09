@@ -10,7 +10,10 @@ export async function generateAuthUrl(conversationId, shopId) {
 
   // Generate authorization URL for the customer
   const clientId = process.env.SHOPIFY_API_KEY;
-  const scope = "customer-account-mcp-api:full";
+  // MCP scope for order/status tools; GraphQL scope for listing orders.
+  const scope =
+    process.env.CUSTOMER_ACCOUNT_OAUTH_SCOPE ||
+    "customer-account-mcp-api:full customer-account-api:full";
   const responseType = "code";
 
   // Use the actual app URL for redirect
@@ -23,11 +26,15 @@ export async function generateAuthUrl(conversationId, shopId) {
   const verifier = generateCodeVerifier();
   const challenge = await generateCodeChallenge(verifier);
 
-  // Store the code verifier in the database
+  // Store the code verifier before returning the authorize URL.
+  // If this fails, the callback cannot complete PKCE — fail loudly.
   try {
     await storeCodeVerifier(state, verifier);
   } catch (error) {
-    console.error('Failed to store code verifier:', error);
+    console.error("Failed to store code verifier:", error);
+    throw new Error(
+      "Could not start customer login (PKCE verifier not saved). Please try again."
+    );
   }
 
   // Set code_challenge and code_challenge_method parameters

@@ -1,5 +1,9 @@
 import { generateAuthUrl } from "./auth.server";
-import { getCustomerToken, storeMcpCallLog } from "./db.server";
+import {
+  getCustomerToken,
+  deleteCustomerToken,
+  storeMcpCallLog
+} from "./db.server";
 import AppConfig from "./services/config.server";
 import {
   getCatalogAccessToken,
@@ -304,9 +308,21 @@ class MCPClient {
         return response.result || response;
       } catch (error) {
         if (error.status === 401) {
-          console.log("Unauthorized, generating authorization URL for customer");
+          console.log(
+            "Unauthorized customer MCP — clearing stored token and generating a fresh authorize URL"
+          );
 
-          const authResponse = await generateAuthUrl(this.conversationId, this.shopId);
+          // Drop the rejected token so /auth/callback can store a new one,
+          // and so token-status stops reporting "authorized" while MCP fails.
+          this.customerAccessToken = "";
+          if (this.conversationId) {
+            await deleteCustomerToken(this.conversationId);
+          }
+
+          const authResponse = await generateAuthUrl(
+            this.conversationId,
+            this.shopId
+          );
 
           return {
             error: {

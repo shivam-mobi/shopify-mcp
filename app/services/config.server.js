@@ -105,7 +105,7 @@ export const AppConfig = {
         ? "sessionStorage"
         : "localStorage",
     /** Number of recent messages to send to the LLM (keeps context window small and focused) */
-    maxHistoryMessages: Number(process.env.CHAT_MAX_HISTORY_MESSAGES || 5)
+    maxHistoryMessages: Number(process.env.CHAT_MAX_HISTORY_MESSAGES || 10)
   },
 
   /**

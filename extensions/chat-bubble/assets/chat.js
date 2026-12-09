@@ -1251,6 +1251,7 @@
           chatWindow.classList.add('is-home-view');
         }
         this.pendingNewChat = true;
+        ShopAIChat.Auth?.stopTokenPolling?.('new chat / home');
         this.updateGreeting();
         this.renderSessionsList();
       },
@@ -1324,6 +1325,7 @@
         if (!conversationId) return;
 
         this.pendingNewChat = false;
+        ShopAIChat.Auth?.stopTokenPolling?.('load session');
         // Use cached conversation id — history only; no shopper-session call.
         setConversationId(conversationId);
         this.clearMessages();
@@ -1773,6 +1775,7 @@
 
           if (startingFromHome) {
             // New thread locally — chat API binds shopper_id / activeConversationId.
+            ShopAIChat.Auth?.stopTokenPolling?.('starting new chat');
             conversationId = createLocalConversationId();
             setConversationId(conversationId);
             Sessions.upsert(conversationId, { title: 'New chat', updatedAt: Date.now() });
@@ -2209,6 +2212,7 @@
 
           const requestBody = JSON.stringify({
             ...(isInit ? { init: true } : { message: userMessage }),
+            ...(opts.resumeAfterAuth ? { resume_after_auth: true } : {}),
             conversation_id: conversationId,
             prompt_type: promptType,
             ...(isInit && window.shopChatConfig?.welcomeMessage
@@ -2408,6 +2412,27 @@
           case 'auth_required':
             // Save the last user message for resuming after authentication
             sessionStorage.setItem('shopAiLastMessage', userMessage || '');
+
+            // Always show a clickable authorize control from the server URL —
+            // do not rely on the LLM copying the markdown link into its reply.
+            if (data.authUrl) {
+              window.shopAuthUrl = data.authUrl;
+            }
+            if (data.message || data.authUrl) {
+              ShopAIChat.UI.removeTypingIndicator();
+              ShopAIChat.UI.removeEmptyAssistant(currentMessageElement);
+              ShopAIChat.Message.add(
+                data.message ||
+                  ('I need authorization to access your account data. Please [click here to authorize](' +
+                    data.authUrl +
+                    ') to continue.'),
+                'assistant',
+                messagesContainer
+              );
+              if (typeof updateCurrentElement === 'function') {
+                updateCurrentElement(null);
+              }
+            }
             break;
 
           case 'product_results':
@@ -2562,6 +2587,77 @@
      * Authentication-related functionality
      */
     Auth: {
+      _pollTimeoutId: null,
+      _popupWatchId: null,
+      _pollingConversationId: null,
+
+      /**
+       * Stop token-status polling (popup closed, new chat, session switch, etc.)
+       * @param {string} [reason]
+       * @param {{ clearLastMessage?: boolean }} [options]
+       *        clearLastMessage defaults true. Pass false when restarting the
+       *        auth popup so the original user question is kept for auto-resume.
+       */
+      stopTokenPolling: function(reason, options = {}) {
+        const clearLastMessage = options.clearLastMessage !== false;
+
+        if (this._pollTimeoutId) {
+          clearTimeout(this._pollTimeoutId);
+          this._pollTimeoutId = null;
+        }
+        if (this._popupWatchId) {
+          clearInterval(this._popupWatchId);
+          this._popupWatchId = null;
+        }
+        this._pollingConversationId = null;
+        sessionStorage.removeItem('shopAiTokenPollingId');
+        if (clearLastMessage) {
+          sessionStorage.removeItem('shopAiLastMessage');
+        }
+        if (reason) {
+          console.log('[ShopAIChat] token polling stopped:', reason);
+        }
+      },
+
+      /**
+       * After authorize succeeds, replay the saved user message.
+       */
+      resumeAfterAuth: function(conversationId, messagesContainer) {
+        const message = sessionStorage.getItem('shopAiLastMessage');
+        sessionStorage.removeItem('shopAiLastMessage');
+        sessionStorage.removeItem('shopAiTokenPollingId');
+        this._pollingConversationId = null;
+
+        if (this._popupWatchId) {
+          clearInterval(this._popupWatchId);
+          this._popupWatchId = null;
+        }
+        if (this._pollTimeoutId) {
+          clearTimeout(this._pollTimeoutId);
+          this._pollTimeoutId = null;
+        }
+
+        if (!message) {
+          console.warn('[ShopAIChat] authorized but no saved message to resume');
+          return;
+        }
+
+        setTimeout(() => {
+          if (String(getConversationId() || '') !== String(conversationId)) {
+            return;
+          }
+          ShopAIChat.Message.add(
+            "Authorization successful! I'm now continuing with your request.",
+            'assistant',
+            messagesContainer
+          );
+          ShopAIChat.API.streamResponse(message, conversationId, messagesContainer, {
+            resumeAfterAuth: true
+          });
+          ShopAIChat.UI.showTypingIndicator();
+        }, 500);
+      },
+
       /**
        * Opens an authentication popup window
        * @param {string|HTMLElement} authUrlOrElement - The auth URL or link element that was clicked
@@ -2579,6 +2675,9 @@
             return;
           }
         }
+
+        // Cancel any previous auth poll, but KEEP shopAiLastMessage for resume.
+        this.stopTokenPolling('restarting auth popup', { clearLastMessage: false });
 
         // Open the popup window centered in the screen
         const width = 600;
@@ -2609,7 +2708,7 @@
           ShopAIChat.Message.add("Authentication in progress. Please complete the process in the popup window.",
             'assistant', messagesContainer);
 
-          this.startTokenPolling(conversationId, messagesContainer);
+          this.startTokenPolling(conversationId, messagesContainer, popup);
         }
       },
 
@@ -2617,70 +2716,109 @@
        * Start polling for token availability
        * @param {string} conversationId - Conversation ID
        * @param {HTMLElement} messagesContainer - The messages container
+       * @param {Window|null} popup - Auth popup (on close: check token once, then stop or resume)
        */
-      startTokenPolling: function(conversationId, messagesContainer) {
+      startTokenPolling: function(conversationId, messagesContainer, popup) {
         if (!conversationId) return;
 
         console.log('Starting token polling for conversation:', conversationId);
         const pollingId = 'polling_' + Date.now();
+        this._pollingConversationId = String(conversationId);
         sessionStorage.setItem('shopAiTokenPollingId', pollingId);
 
         let attemptCount = 0;
         const maxAttempts = 30;
+        const self = this;
+
+        const isCurrentPoll = () =>
+          sessionStorage.getItem('shopAiTokenPollingId') === pollingId;
+
+        const checkTokenStatus = async () => {
+          const apiBaseUrl = getApiBaseUrl();
+          const tokenUrl = `${apiBaseUrl}/auth/token-status?conversation_id=${encodeURIComponent(conversationId)}`;
+          const response = await fetch(tokenUrl, {
+            headers: getApiHeaders()
+          });
+          if (!response.ok) {
+            throw new Error('Token status check failed: ' + response.status);
+          }
+          return response.json();
+        };
+
+        // Successful OAuth also closes the popup — so on close, check token first.
+        // Only cancel resume if still unauthorized (user abandoned login).
+        if (popup) {
+          this._popupWatchId = setInterval(async () => {
+            if (!popup.closed) return;
+            clearInterval(self._popupWatchId);
+            self._popupWatchId = null;
+
+            if (!isCurrentPoll()) return;
+
+            try {
+              const data = await checkTokenStatus();
+              if (!isCurrentPoll()) return;
+              if (data.status === 'authorized') {
+                console.log('[ShopAIChat] popup closed and authorized — resuming');
+                self.resumeAfterAuth(conversationId, messagesContainer);
+                return;
+              }
+            } catch (error) {
+              console.warn('[ShopAIChat] token check after popup close failed', error);
+            }
+
+            if (isCurrentPoll()) {
+              self.stopTokenPolling('auth popup closed unauthorized');
+            }
+          }, 1000);
+        }
 
         const poll = async () => {
-          if (sessionStorage.getItem('shopAiTokenPollingId') !== pollingId) {
+          this._pollTimeoutId = null;
+
+          if (!isCurrentPoll()) {
             console.log('Another polling session has started, stopping this one');
+            return;
+          }
+
+          // New chat / session switch — do not keep polling the old conversation.
+          const activeId = getConversationId();
+          if (!activeId || String(activeId) !== String(conversationId)) {
+            this.stopTokenPolling('conversation changed');
             return;
           }
 
           if (attemptCount >= maxAttempts) {
             console.log('Max polling attempts reached, stopping');
+            this.stopTokenPolling('max attempts');
             return;
           }
 
           attemptCount++;
 
           try {
-            const apiBaseUrl = getApiBaseUrl();
-            const tokenUrl = `${apiBaseUrl}/auth/token-status?conversation_id=${encodeURIComponent(conversationId)}`;
-            const response = await fetch(tokenUrl, {
-              headers: getApiHeaders()
-            });
+            const data = await checkTokenStatus();
 
-            if (!response.ok) {
-              throw new Error('Token status check failed: ' + response.status);
-            }
-
-            const data = await response.json();
+            if (!isCurrentPoll()) return;
 
             if (data.status === 'authorized') {
               console.log('Token available, resuming conversation');
-              const message = sessionStorage.getItem('shopAiLastMessage');
-
-              if (message) {
-                sessionStorage.removeItem('shopAiLastMessage');
-                setTimeout(() => {
-                  ShopAIChat.Message.add("Authorization successful! I'm now continuing with your request.",
-                    'assistant', messagesContainer);
-                  ShopAIChat.API.streamResponse(message, conversationId, messagesContainer);
-                  ShopAIChat.UI.showTypingIndicator();
-                }, 500);
-              }
-
-              sessionStorage.removeItem('shopAiTokenPollingId');
+              this.resumeAfterAuth(conversationId, messagesContainer);
               return;
             }
 
             console.log('Token not available yet, polling again in 10s');
-            setTimeout(poll, 10000);
+            this._pollTimeoutId = setTimeout(poll, 10000);
           } catch (error) {
             console.error('Error polling for token status:', error);
-            setTimeout(poll, 10000);
+            if (isCurrentPoll()) {
+              this._pollTimeoutId = setTimeout(poll, 10000);
+            }
           }
         };
 
-        setTimeout(poll, 2000);
+        // First check quickly — login can finish before the old 2s+10s cadence.
+        this._pollTimeoutId = setTimeout(poll, 1500);
       }
     },
 

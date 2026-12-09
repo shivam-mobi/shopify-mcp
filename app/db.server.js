@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 
 if (process.env.NODE_ENV !== "production") {
@@ -18,15 +19,17 @@ export default prisma;
  * @returns {Promise<Object>} - The saved code verifier object
  */
 export async function storeCodeVerifier(state, verifier) {
-  // Calculate expiration date (10 minutes from now)
+  // Keep long enough for slow Shopify Customer Account logins / MFA.
+  // Keep PKCE verifier long enough for Shopify login + MFA; short TTL caused
+  // "code_verifier missing" when shoppers finished authorize after ~30 minutes.
   const expiresAt = new Date();
-  expiresAt.setMinutes(expiresAt.getMinutes() + 10);
+  expiresAt.setMinutes(expiresAt.getMinutes() + 120);
 
   try {
     return await prisma.codeVerifier.upsert({
       where: { state },
       create: {
-        id: `cv_${Date.now()}`,
+        id: `cv_${randomUUID()}`,
         state,
         verifier,
         expiresAt
@@ -43,13 +46,13 @@ export async function storeCodeVerifier(state, verifier) {
 }
 
 /**
- * Get a code verifier by state parameter
+ * Read a code verifier by state without consuming it.
  * @param {string} state - The state parameter used in OAuth flow
  * @returns {Promise<Object|null>} - The code verifier object or null if not found
  */
 export async function getCodeVerifier(state) {
   try {
-    const verifier = await prisma.codeVerifier.findFirst({
+    return await prisma.codeVerifier.findFirst({
       where: {
         state,
         expiresAt: {
@@ -57,20 +60,21 @@ export async function getCodeVerifier(state) {
         }
       }
     });
-
-    if (verifier) {
-      // Delete it after retrieval to prevent reuse
-      await prisma.codeVerifier.delete({
-        where: {
-          id: verifier.id
-        }
-      });
-    }
-
-    return verifier;
   } catch (error) {
     console.error('Error retrieving code verifier:', error);
     return null;
+  }
+}
+
+/**
+ * Delete a code verifier after a successful token exchange.
+ * @param {string} state - The state parameter used in OAuth flow
+ */
+export async function consumeCodeVerifier(state) {
+  try {
+    await prisma.codeVerifier.deleteMany({ where: { state } });
+  } catch (error) {
+    console.error('Error consuming code verifier:', error);
   }
 }
 
@@ -103,7 +107,7 @@ export async function storeCustomerToken(conversationId, accessToken, expiresAt)
     // Create a new token record
     return await prisma.customerToken.create({
       data: {
-        id: `ct_${Date.now()}`,
+        id: `ct_${randomUUID()}`,
         conversationId,
         accessToken,
         expiresAt,
@@ -137,6 +141,24 @@ export async function getCustomerToken(conversationId) {
   } catch (error) {
     console.error('Error retrieving customer token:', error);
     return null;
+  }
+}
+
+/**
+ * Delete customer access token(s) for a conversation.
+ * Used when Customer MCP returns 401 so the next login can replace a bad token.
+ * @param {string} conversationId
+ * @returns {Promise<number>} number of deleted rows
+ */
+export async function deleteCustomerToken(conversationId) {
+  try {
+    const result = await prisma.customerToken.deleteMany({
+      where: { conversationId }
+    });
+    return result.count;
+  } catch (error) {
+    console.error('Error deleting customer token:', error);
+    return 0;
   }
 }
 

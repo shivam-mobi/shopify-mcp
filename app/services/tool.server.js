@@ -32,8 +32,41 @@ export function createToolService() {
   const handleToolError = async (toolUseResponse, toolName, toolUseId, conversationHistory, sendMessage, conversationId) => {
     if (toolUseResponse.error.type === "auth_required") {
       console.log("Auth required for tool:", toolName);
-      await addToolResultToHistory(conversationHistory, toolUseId, toolUseResponse.error.data, conversationId);
-      sendMessage({ type: 'auth_required' });
+      const authMessage = String(toolUseResponse.error.data || "");
+      await addToolResultToHistory(
+        conversationHistory,
+        toolUseId,
+        authMessage,
+        conversationId
+      );
+
+      // Extract authorize URL so the chat UI can render a real clickable
+      // trigger even if the LLM paraphrases without the markdown link.
+      const authUrlMatch = authMessage.match(/\((https?:\/\/[^)\s]+)\)/);
+      const authUrl = authUrlMatch?.[1] || null;
+      const replyText = authUrl
+        ? "I need authorization to access your account data. Please [click here to authorize](" +
+          authUrl +
+          ") to continue."
+        : authMessage;
+
+      sendMessage({
+        type: "auth_required",
+        authUrl,
+        message: replyText
+      });
+
+      if (conversationId && replyText) {
+        try {
+          await saveMessage(
+            conversationId,
+            "assistant",
+            JSON.stringify([{ type: "text", text: replyText }])
+          );
+        } catch (error) {
+          console.error("Error saving auth prompt to database:", error);
+        }
+      }
       return;
     }
 

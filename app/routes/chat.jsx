@@ -72,6 +72,12 @@ import {
   isSearchProductTool,
   callSearchProductTool
 } from "../services/product-search/search-product-tool.server.js";
+import {
+  getOrderTools,
+  isOrderTool,
+  callOrderTool,
+  filterOrderToolsForLlm
+} from "../services/order-tools.server.js";
 import { logEmptyToolResultIfNeeded } from "../services/tool-empty-log.server.js";
 import { storeToolEmptyResultLog } from "../db.server.js";
 import {
@@ -80,7 +86,8 @@ import {
   buildWelcomePromptMessages,
   getFallbackWelcomeMessage,
   buildGreetingHintMessage,
-  extractAssistantText
+  extractAssistantText,
+  filterCustomerAccountToolsForLlm
 } from "../services/customer-context.server.js";
 
 function recentShopperSearchText(conversationHistory = [], currentMessage = "") {
@@ -437,9 +444,14 @@ async function handleChatSession({
     // Saved-address tool only for storefront-logged-in customers
     const customerAddressTools =
       customerLoggedIn && loggedInCustomerId ? getCustomerAddressTools() : [];
-    const mcpToolsForLlm = filterShopifyPolicyToolsForLlm(
-      filterLookupCatalogForLlm(
-        filterCatalogSearchToolsForLlm(filterCartToolsForLlm(mcpClient.tools))
+    const orderTools = getOrderTools(mcpClient);
+    const mcpToolsForLlm = filterOrderToolsForLlm(
+      filterShopifyPolicyToolsForLlm(
+        filterLookupCatalogForLlm(
+          filterCatalogSearchToolsForLlm(
+            filterCartToolsForLlm(filterCustomerAccountToolsForLlm(mcpClient.tools))
+          )
+        )
       )
     );
     const allTools = [
@@ -448,7 +460,8 @@ async function handleChatSession({
       ...cartWrapperTools,
       ...storePolicyTools,
       ...storefrontCatalogTools,
-      ...customerAddressTools
+      ...customerAddressTools,
+      ...orderTools
     ];
 
     console.log(`Total MCP tools available to LLM: ${mcpClient.tools.length} (${mcpToolsForLlm.length} after cart/catalog/lookup filter)`);
@@ -484,9 +497,23 @@ async function handleChatSession({
       return;
     }
 
-    // Save user message to the database
-    const userDbMessage = await saveMessage(conversationId, 'user', userMessage);
-    const currentMessageId = userDbMessage?.id || null;
+    // After the authorize popup, the browser replays the original question.
+    // Store the status lines the shopper saw (so reopened history matches)
+    // instead of a duplicate user message.
+    const resumeAfterAuth = body.resume_after_auth === true;
+    let currentMessageId = null;
+    if (resumeAfterAuth) {
+      for (const text of AUTH_RESUME_STATUS_LINES) {
+        await saveMessage(
+          conversationId,
+          "assistant",
+          JSON.stringify([{ type: "text", text }])
+        );
+      }
+    } else {
+      const userDbMessage = await saveMessage(conversationId, 'user', userMessage);
+      currentMessageId = userDbMessage?.id || null;
+    }
 
     // Fetch all messages from the database for this conversation
     const dbMessages = await getConversationHistory(conversationId);
@@ -500,7 +527,7 @@ async function handleChatSession({
       .filter((msg) => !isProductResultsOnlyMessage(msg.content))
       .map((msg) => ({
         ...msg,
-        content: stripProductResultsBlocks(msg.content)
+        content: redactAuthLinks(stripProductResultsBlocks(msg.content))
       }))
       .filter((msg) => {
         if (Array.isArray(msg.content) && msg.content.length === 0) return false;
@@ -517,9 +544,18 @@ async function handleChatSession({
     // Retain only the most recent messages (default: last 5 messages)
     // and extract a concise summary of older turns so context memory is preserved without token bloat.
     const totalLoadedMessages = conversationHistory.length;
-    const maxMessages = AppConfig.chat?.maxHistoryMessages || 5;
+    const maxMessages = AppConfig.chat?.maxHistoryMessages || 10;
     const { recent, older } = trimToRecentMessages(conversationHistory, maxMessages);
     conversationHistory = recent;
+
+    if (resumeAfterAuth) {
+      conversationHistory.push({
+        role: "user",
+        content:
+          "I have now authorized my account. Please continue with my earlier request: " +
+          userMessage
+      });
+    }
 
     // Merge customer, cart, LLM shopper memory, and turn-specific hints
     // into a unified system context instead of polluting the message history with pseudo-user turns.
@@ -713,6 +749,9 @@ async function handleChatSession({
                   usedLocalFallback: toolUseResponse?.structuredContent?.source === "local_fallback"
                     || String(toolUseResponse?.content?.[0]?.text || "").includes('"source":"local_fallback"')
                 });
+              } else if (isOrderTool(toolName)) {
+                console.log("[chat] order tool invoke", { toolName, toolArgs });
+                toolUseResponse = await callOrderTool(mcpClient, conversationId, toolArgs);
               } else if (isStorefrontCatalogTool(toolName)) {
                 console.log("[chat] storefront catalog tool invoke", { toolName, toolArgs });
                 toolUseResponse = await callStorefrontCatalogTool(toolName, toolArgs);
@@ -793,9 +832,10 @@ async function handleChatSession({
                   stream.sendMessage,
                   conversationId
                 );
-                if (toolUseResponse.error?.type !== "auth_required") {
-                  stopAfterToolError = true;
-                }
+                // Stop the LLM loop for auth too — the UI shows the authorize
+                // link from the auth_required SSE. Letting the model continue
+                // often produced "follow the link" with no actual URL.
+                stopAfterToolError = true;
               } else {
                 await toolService.handleToolSuccess(
                   toolUseResponse,
@@ -1088,6 +1128,39 @@ function resolveAdminShopDomain({ shopDomainHeader, origin } = {}) {
   return null;
 }
 
+const AUTH_RESUME_STATUS_LINES = [
+  "Authentication in progress. Please complete the process in the popup window.",
+  "Authorization successful! I'm now continuing with your request."
+];
+
+const AUTH_LINK_MARKDOWN_RE =
+  /\[[^\]]*\]\(https:\/\/shopify\.com\/authentication\/[^)\s]+\)/g;
+const AUTH_LINK_URL_RE = /https:\/\/shopify\.com\/authentication\/\S+/g;
+const AUTH_LINK_NOTE =
+  "(authorize link was shown earlier — it may be used or expired; call the tool again to check access, never repeat this link)";
+
+/**
+ * Hide old Shopify authorize links from the LLM so it calls the order tool
+ * again instead of replying with a stale link from history.
+ */
+function redactAuthLinks(content) {
+  const redact = (text) =>
+    typeof text === "string"
+      ? text.replace(AUTH_LINK_MARKDOWN_RE, AUTH_LINK_NOTE).replace(AUTH_LINK_URL_RE, AUTH_LINK_NOTE)
+      : text;
+
+  if (typeof content === "string") return redact(content);
+  if (!Array.isArray(content)) return content;
+
+  return content.map((block) => {
+    if (!block || typeof block !== "object") return block;
+    const next = { ...block };
+    if (typeof next.text === "string") next.text = redact(next.text);
+    if (typeof next.content === "string") next.content = redact(next.content);
+    return next;
+  });
+}
+
 function parseStoredMessageContent(raw) {
   if (raw == null) return "";
   if (typeof raw !== "string") return raw;
@@ -1123,7 +1196,7 @@ function stripProductResultsBlocks(content) {
  * tool-call pairs and message boundaries remain valid for the LLM.
  * Older turns are covered by the LLM shopper memory, not a JS action list.
  */
-function trimToRecentMessages(messages = [], maxMessages = 5) {
+function trimToRecentMessages(messages = [], maxMessages = 10) {
   if (!Array.isArray(messages) || messages.length === 0) {
     return { recent: [], older: [] };
   }

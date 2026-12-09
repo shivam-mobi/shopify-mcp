@@ -5,18 +5,31 @@ import { getCustomerToken } from "../db.server";
  * The chat interface can poll this endpoint after displaying an auth link
  */
 export async function loader({ request }) {
+  if (request.method.toLowerCase() === "options") {
+    return new Response(null, {
+      status: 204,
+      headers: corsHeaders(request)
+    });
+  }
+
   // Get conversation ID from query parameter
   const url = new URL(request.url);
   const conversationId = url.searchParams.get("conversation_id");
 
   if (!conversationId) {
-    return new Response(JSON.stringify({
-      status: "error",
-      message: "Missing conversation_id parameter"
-    }), {
-      status: 400,
-      headers: corsHeaders(request)
-    });
+    return new Response(
+      JSON.stringify({
+        status: "error",
+        message: "Missing conversation_id parameter"
+      }),
+      {
+        status: 400,
+        headers: {
+          "Content-Type": "application/json",
+          ...corsHeaders(request)
+        }
+      }
+    );
   }
 
   try {
@@ -24,30 +37,46 @@ export async function loader({ request }) {
     const token = await getCustomerToken(conversationId);
 
     if (token) {
-      // Token exists and is valid
-      return new Response(JSON.stringify({
-        status: "authorized",
-        expires_at: token.expiresAt.toISOString()
-      }), {
-        headers: corsHeaders(request)
-      });
-    } else {
-      // No token found or token expired
-      return new Response(JSON.stringify({
-        status: "unauthorized"
-      }), {
-        headers: corsHeaders(request)
-      });
+      return new Response(
+        JSON.stringify({
+          status: "authorized",
+          expires_at: token.expiresAt.toISOString()
+        }),
+        {
+          headers: {
+            "Content-Type": "application/json",
+            ...corsHeaders(request)
+          }
+        }
+      );
     }
+
+    return new Response(
+      JSON.stringify({
+        status: "unauthorized"
+      }),
+      {
+        headers: {
+          "Content-Type": "application/json",
+          ...corsHeaders(request)
+        }
+      }
+    );
   } catch (error) {
     console.error("Error checking token status:", error);
-    return new Response(JSON.stringify({
-      status: "error",
-      message: "Failed to check token status"
-    }), {
-      status: 500,
-      headers: corsHeaders(request)
-    });
+    return new Response(
+      JSON.stringify({
+        status: "error",
+        message: "Failed to check token status"
+      }),
+      {
+        status: 500,
+        headers: {
+          "Content-Type": "application/json",
+          ...corsHeaders(request)
+        }
+      }
+    );
   }
 }
 
@@ -60,8 +89,10 @@ function corsHeaders(request) {
   return {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": "GET, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Accept",
-    "Access-Control-Max-Age": "86400"
+    "Access-Control-Allow-Headers":
+      "Content-Type, Accept, Authorization, X-Requested-With, X-Shop-Domain, ngrok-skip-browser-warning",
+    "Access-Control-Max-Age": "86400",
+    Vary: "Origin"
   };
 }
 
@@ -74,5 +105,11 @@ export const action = async ({ request }) => {
     });
   }
 
-  return new Response(JSON.stringify({ error: "Method not allowed" }), { status: 405 });
+  return new Response(JSON.stringify({ error: "Method not allowed" }), {
+    status: 405,
+    headers: {
+      "Content-Type": "application/json",
+      ...corsHeaders(request)
+    }
+  });
 };

@@ -73,9 +73,11 @@ export function isStorefrontCatalogTool(toolName) {
   return toolName === GET_PRODUCT_DETAILS;
 }
 
-/** Hide MCP lookup_catalog so the LLM only uses get_product_details. */
+const HIDDEN_MCP_PRODUCT_TOOL_NAMES = new Set([LOOKUP_CATALOG_NAME, "get_product"]);
+
+/** Hide MCP lookup_catalog / get_product so the LLM only uses get_product_details. */
 export function filterLookupCatalogForLlm(tools = []) {
-  return tools.filter((tool) => tool?.name !== LOOKUP_CATALOG_NAME);
+  return tools.filter((tool) => !HIDDEN_MCP_PRODUCT_TOOL_NAMES.has(tool?.name));
 }
 
 export async function callStorefrontCatalogTool(toolName, toolArgs = {}) {
