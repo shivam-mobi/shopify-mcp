@@ -63,9 +63,9 @@ function shouldCompress(req, res) {
 }
 
 async function run() {
-  // Storefront / ngrok target localhost:3000. Never silently bind another port —
+  // Storefront / ngrok target localhost:7272. Never silently bind another port —
   // that leaves an old process serving chat while `npm run start` looks successful.
-  const requestedPort = parseNumber(process.env.PORT) ?? 3000;
+  const requestedPort = parseNumber(process.env.PORT) ?? 7272;
   const port = await getPort({ port: requestedPort });
   if (port !== requestedPort) {
     console.error(
