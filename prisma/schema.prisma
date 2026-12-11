@@ -528,8 +528,8 @@ model ApplicableOffer {
 model Product {
   id                  String    @id @default(uuid())
   shopifyProductId    String    @unique @map("shopify_product_id")
-  handle              String    @unique
-  title               String
+  handle              String    @unique @db.VarChar(255)
+  title               String    @db.VarChar(255)
   description         String?   @db.LongText
   brandId             String?   @map("brand_id")
   brand               Brand?    @relation(fields: [brandId], references: [id], onDelete: SetNull)

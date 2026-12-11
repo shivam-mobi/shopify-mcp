@@ -1570,6 +1570,15 @@
         el.remove();
       },
 
+      /** Show a buffered (hidden) assistant reply. Returns true if it was hidden. */
+      revealBufferedAssistant: function(el) {
+        if (!el || el.style.display !== 'none') return false;
+        el.style.display = '';
+        el.textContent = el.dataset.rawText || '';
+        ShopAIChat.UI.scrollToBottom();
+        return true;
+      },
+
       ensureAssistantMessage: function(currentMessageElement, messagesContainer, updateCurrentElement) {
         if (currentMessageElement && currentMessageElement.parentNode) {
           return currentMessageElement;
@@ -2273,6 +2282,10 @@
           }
 
           ShopAIChat.UI.removeEmptyAssistant(currentMessageElement);
+          if (ShopAIChat.UI.revealBufferedAssistant(currentMessageElement)) {
+            ShopAIChat.UI.removeTypingIndicator();
+            ShopAIChat.Formatting.formatMessageContent(currentMessageElement);
+          }
         } catch (error) {
           console.error('Error in streaming:', error);
           ShopAIChat.UI.removeTypingIndicator();
@@ -2348,20 +2361,22 @@
           }
 
           case 'chunk':
-            ShopAIChat.UI.removeTypingIndicator();
+            // Buffer the reply while the typing indicator shows; it is revealed whole on message_complete.
             currentMessageElement = ShopAIChat.UI.ensureAssistantMessage(
               currentMessageElement,
               messagesContainer,
               updateCurrentElement
             );
+            if (!currentMessageElement.dataset.rawText) {
+              currentMessageElement.style.display = 'none';
+            }
             currentMessageElement.dataset.rawText += data.chunk;
-            currentMessageElement.textContent = currentMessageElement.dataset.rawText;
-            ShopAIChat.UI.scrollToBottom();
             break;
 
           case 'message_complete':
             ShopAIChat.UI.removeTypingIndicator();
             if (currentMessageElement && String(currentMessageElement.dataset.rawText || '').trim()) {
+              ShopAIChat.UI.revealBufferedAssistant(currentMessageElement);
               ShopAIChat.Formatting.formatMessageContent(currentMessageElement);
               ShopAIChat.UI.placeAssistantTextBeforeProducts(currentMessageElement);
             } else {
@@ -2375,6 +2390,9 @@
             ShopAIChat.UI.removeTypingIndicator();
             ShopAIChat.UI.removeEmptyAssistant(currentMessageElement);
             if (currentMessageElement && currentMessageElement.parentNode) {
+              if (ShopAIChat.UI.revealBufferedAssistant(currentMessageElement)) {
+                ShopAIChat.Formatting.formatMessageContent(currentMessageElement);
+              }
               ShopAIChat.UI.placeAssistantTextBeforeProducts(currentMessageElement);
             }
             break;
@@ -2389,6 +2407,7 @@
             );
             currentMessageElement.dataset.rawText =
               "Sorry, I couldn't complete that right now. Please try again in a moment.";
+            currentMessageElement.style.display = '';
             currentMessageElement.textContent = currentMessageElement.dataset.rawText;
             ShopAIChat.Speak.attachButton(currentMessageElement);
             break;
@@ -2458,6 +2477,7 @@
           case 'new_message':
             ShopAIChat.UI.removeEmptyAssistant(currentMessageElement);
             if (currentMessageElement && currentMessageElement.parentNode) {
+              ShopAIChat.UI.revealBufferedAssistant(currentMessageElement);
               ShopAIChat.Formatting.formatMessageContent(currentMessageElement);
             }
             ShopAIChat.UI.showTypingIndicator();

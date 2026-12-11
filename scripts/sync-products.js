@@ -398,8 +398,18 @@ function metafieldsByKey(product = {}) {
 }
 
 function genderFromTagsAndType(tags = [], productTypeMetafield = "") {
-  const normalized = (tags || []).map((t) => String(t).toLowerCase().trim());
+  // Shopify has "gender_ kids" (space after the underscore) on some products.
+  const normalized = (tags || []).map((t) =>
+    String(t).toLowerCase().trim().replace(/^gender_\s+/, "gender_")
+  );
   const typeText = String(productTypeMetafield || "").toLowerCase();
+
+  const hasBoys = normalized.some((t) => t === "gender_boys" || t === "gender_boy");
+  const hasGirls = normalized.some((t) => t === "gender_girls" || t === "gender_girl");
+  const hasKids = normalized.some((t) => t === "gender_kids" || t === "gender_kid");
+  if (hasBoys && !hasGirls) return "Boys";
+  if (hasGirls && !hasBoys) return "Girls";
+  if (hasKids || (hasBoys && hasGirls)) return "Kids";
 
   const hasWomen =
     normalized.some(
@@ -426,6 +436,7 @@ function genderFromTagsAndType(tags = [], productTypeMetafield = "") {
   if (hasUnisex || (hasWomen && hasMen)) return "Unisex";
   if (hasWomen) return "Women";
   if (hasMen) return "Men";
+  if (normalized.includes("type_kids") || /\bfor kids\b/.test(typeText)) return "Kids";
   return null;
 }
 
