@@ -16,7 +16,7 @@ if (
   delete process.env.HOST;
 }
 
-const appUrl = process.env.APP_URL || process.env.SHOPIFY_APP_URL || "http://localhost";
+const appUrl = process.env.SHOPIFY_APP_URL || "http://localhost";
 const host = new URL(appUrl).hostname;
 let hmrConfig;
 

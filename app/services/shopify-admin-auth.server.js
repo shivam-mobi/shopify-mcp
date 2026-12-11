@@ -34,15 +34,9 @@ function getShopifyAppCredentials() {
 }
 
 export function getShopifyRedirectUri() {
-  const configured = process.env.SHOPIFY_REDIRECT_URI?.trim();
-  if (configured) return configured.replace(/\/$/, "");
-
-  const base =
-    process.env.APP_URL?.trim() ||
-    process.env.SHOPIFY_APP_URL?.trim() ||
-    process.env.SERVER_URL?.trim();
+  const base = process.env.SHOPIFY_APP_URL?.trim();
   if (!base) {
-    throw new Error("Set SHOPIFY_REDIRECT_URI or APP_URL / SHOPIFY_APP_URL in .env");
+    throw new Error("Set SHOPIFY_APP_URL in .env");
   }
   return `${base.replace(/\/$/, "")}/shopify/callback`;
 }
