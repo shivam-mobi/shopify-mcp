@@ -290,7 +290,7 @@ model KnowledgeChunk {
   tokenCount       Int      @default(0) @map("token_count")
   
   // MySQL 9 vector type using Prisma's Unsupported
-  embedding        Unsupported("VECTOR(1536)")?
+  embedding        Unsupported("LONGTEXT")?
   metadata         Json?
 
   llmCost          Float?   @map("llm_cost")
@@ -543,7 +543,7 @@ model Product {
   scentType           ScentType? @relation(fields: [scentTypeId], references: [id], onDelete: SetNull)
   status              String    @default("active")
   embeddingContent    String?   @map("embedding_content") @db.LongText
-  embedding           Unsupported("VECTOR(1536)")?
+  embedding           Unsupported("LONGTEXT")?
   tokenCount          Int       @default(0) @map("token_count")
   llmCost             Float?    @map("llm_cost")
   shopifyUpdatedAt    DateTime? @map("shopify_updated_at")
@@ -688,7 +688,7 @@ model ProductFaq {
   question             String   @db.Text
   answer               String   @db.Text
   embeddingContent     String?  @map("embedding_content") @db.Text
-  embedding            Unsupported("VECTOR(1536)")?
+  embedding            Unsupported("LONGTEXT")?
   createdAt            DateTime @default(now()) @map("created_at")
   updatedAt            DateTime @default(now()) @updatedAt @map("updated_at")
 

@@ -189,7 +189,7 @@ async function embedText(text) {
 async function saveEmbedding(productId, text, vector, { tokensUsed, costUsd }) {
   await prisma.$executeRawUnsafe(
     `UPDATE products
-     SET embedding = STRING_TO_VECTOR(?),
+     SET embedding = ?,
          embedding_content = ?,
          token_count = ?,
          llm_cost = ?,

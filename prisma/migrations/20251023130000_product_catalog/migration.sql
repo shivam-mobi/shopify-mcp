@@ -108,7 +108,7 @@ CREATE TABLE `products` (
     `scent_type_id` VARCHAR(191) NULL,
     `status` VARCHAR(191) NOT NULL DEFAULT 'active',
     `embedding_content` LONGTEXT NULL,
-    `embedding` VECTOR(1536) NULL,
+    `embedding` LONGTEXT NULL,
     `shopify_updated_at` DATETIME(3) NULL,
     `last_synced_at` DATETIME(3) NULL,
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -224,7 +224,7 @@ CREATE TABLE `product_faqs` (
     `answer` TEXT NOT NULL,
     `position` INTEGER NOT NULL DEFAULT 0,
     `embedding_content` TEXT NULL,
-    `embedding` VECTOR(1536) NULL,
+    `embedding` LONGTEXT NULL,
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 

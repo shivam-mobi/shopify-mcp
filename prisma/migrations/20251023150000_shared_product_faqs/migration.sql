@@ -6,7 +6,7 @@ CREATE TABLE `product_faqs_new` (
     `question` TEXT NOT NULL,
     `answer` TEXT NOT NULL,
     `embedding_content` TEXT NULL,
-    `embedding` VECTOR(1536) NULL,
+    `embedding` LONGTEXT NULL,
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
 

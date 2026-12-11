@@ -68,7 +68,7 @@ function popularityScore({ rating, reviews, bestSeller }, stats) {
 async function loadEmbeddings(ids) {
   if (!ids.length) return new Map();
   const rows = await prisma.$queryRawUnsafe(
-    `SELECT id, VECTOR_TO_STRING(embedding) AS vector
+    `SELECT id, embedding AS vector
 FROM products
 WHERE embedding IS NOT NULL AND id IN (${ids.map(() => "?").join(", ")})`,
     ...ids

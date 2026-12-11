@@ -253,7 +253,7 @@ CREATE TABLE `knowledgeChunks` (
     `content` TEXT NOT NULL,
     `embedding_content` TEXT NULL,
     `token_count` INTEGER NOT NULL DEFAULT 0,
-    `embedding` vector(1536) NULL,
+    `embedding` LONGTEXT NULL,
     `metadata` JSON NULL,
     `llm_cost` DOUBLE NULL,
     `llm_pricing_id` VARCHAR(191) NULL,

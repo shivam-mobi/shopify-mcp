@@ -283,7 +283,7 @@ async function embedChunksForDocument(docId) {
         // Store vector, tokens, pricing ID, and LLM cost directly in knowledgeChunks table
         await prisma.$executeRawUnsafe(
           `UPDATE knowledgeChunks 
-           SET embedding = STRING_TO_VECTOR(?),
+           SET embedding = ?,
                token_count = ?,
                llm_pricing_id = ?,
                llm_cost = ?

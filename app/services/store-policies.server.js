@@ -230,7 +230,7 @@ export async function searchStorePolicies(
 
       if (queryEmbedding) {
         const chunks = await prisma.$queryRawUnsafe(`
-          SELECT c.id, c.content, VECTOR_TO_STRING(c.embedding) AS embeddingStr, d.title
+          SELECT c.id, c.content, c.embedding AS embeddingStr, d.title
           FROM knowledgeChunks c
           LEFT JOIN knowledgeDocuments d ON c.document_id = d.id
           WHERE c.embedding IS NOT NULL

@@ -128,7 +128,7 @@ export async function updateChunkEmbedding(chunkId, embeddingVector, options = {
     const vectorString = JSON.stringify(embeddingVector);
     await prisma.$executeRawUnsafe(
       `UPDATE knowledgeChunks 
-       SET embedding = STRING_TO_VECTOR(?),
+       SET embedding = ?,
            llm_pricing_id = COALESCE(?, llm_pricing_id),
            llm_cost = COALESCE(?, llm_cost),
            token_count = COALESCE(?, token_count)

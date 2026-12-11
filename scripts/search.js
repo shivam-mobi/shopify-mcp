@@ -99,7 +99,7 @@ async function main() {
     SELECT 
       c.id, 
       c.content, 
-      VECTOR_TO_STRING(c.embedding) AS embeddingStr,
+      c.embedding AS embeddingStr,
       d.title AS title,
       d.base_url AS baseUrl
     FROM knowledgeChunks c

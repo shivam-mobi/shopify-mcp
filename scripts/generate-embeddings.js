@@ -86,11 +86,11 @@ async function main() {
         tokensUsed = data.usage?.total_tokens || 0;
         costUsd = tokensUsed * COST_PER_TOKEN;
 
-        // Store embedding VECTOR(1536), pricing ID, and LLM cost in knowledgeChunks
+        // Store embedding (JSON text), pricing ID, and LLM cost in knowledgeChunks
         const vectorString = JSON.stringify(embeddingVector);
         await prisma.$executeRawUnsafe(
           `UPDATE knowledgeChunks 
-           SET embedding = STRING_TO_VECTOR(?),
+           SET embedding = ?,
                token_count = ?,
                llm_pricing_id = ?,
                llm_cost = ?
