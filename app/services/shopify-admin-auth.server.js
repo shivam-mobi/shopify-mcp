@@ -49,7 +49,6 @@ export function getShopifyRedirectUri() {
 
 export function getShopifyAdminScopes() {
   return (
-    process.env.SHOPIFY_ADMIN_SCOPES?.trim() ||
     process.env.SCOPES?.trim() ||
     "read_products,read_content,read_discounts"
   );
