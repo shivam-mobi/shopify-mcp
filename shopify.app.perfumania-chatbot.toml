@@ -1,0 +1,59 @@
+# Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
+
+client_id = "60103ebc43235135f4eabaeaffd72669"
+application_url = "https://perfumania-chatbot.mobikasa.net"
+embedded = true
+name = "perfumania-chatbot"
+
+[webhooks]
+api_version = "2026-10"
+
+[events]
+api_version = "2026-10"
+
+[[events.subscription]]
+handle = "article-event"
+topic = "Article"
+actions = ["create", "update", "delete"]
+triggers = ["article.*"]
+uri = "https://perfumania-chatbot.mobikasa.net/events"
+query = """
+query article_details($articleId: ID!) {
+  article(id: $articleId) { id title handle }
+}
+"""
+
+# [[events.subscription]]
+# handle = "page-event"
+# topic = "Page"
+# actions = ["create", "update", "delete"]
+# triggers = ["page.*"]
+# uri = "https://perfumania-chatbot.mobikasa.net/events"
+# query = """
+# query page_details($pageId: ID!) {
+#   page(id: $pageId) { id title handle }
+# }
+# """
+
+[access_scopes]
+# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
+scopes = "read_discounts,read_products,unauthenticated_read_product_listings,customer_read_customers,customer_read_orders,customer_read_store_credit_accounts,customer_write_customers,read_orders,read_all_orders,read_customers,read_content,read_legal_policies,read_online_store_pages,read_metaobjects,read_inventory"
+
+
+[auth]
+redirect_urls = [
+  "https://perfumania-chatbot.mobikasa.net/auth/callback",
+  "https://perfumania-chatbot.mobikasa.net/api/auth",
+  "https://perfumania-chatbot.mobikasa.net/shopify/callback"
+]
+[network_access]
+allowed_sources = ["https://perfumania-chatbot.mobikasa.net"]
+
+[build]
+automatically_update_urls_on_dev = false
+
+[customer_authentication]
+redirect_uris = [
+  "https://perfumania-chatbot.mobikasa.net/callback",
+  "https://perfumania-chatbot.mobikasa.net/auth/callback"
+]
