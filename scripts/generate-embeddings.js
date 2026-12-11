@@ -18,20 +18,12 @@ async function main() {
   }
 
   // Find chunks that do not have embeddings yet
-  const chunksToProcess = await prisma.knowledgeChunk.findMany({
-    where: {
-      OR: [
-        { embedding: null },
-        { embedding: "" },
-      ],
-    },
-    take: 50,
-    select: {
-      id: true,
-      content: true,
-      documentId: true,
-    },
-  });
+  const chunksToProcess = await prisma.$queryRawUnsafe(
+    `SELECT id, content, document_id AS documentId
+     FROM knowledgeChunks
+     WHERE embedding IS NULL OR embedding = ''
+     LIMIT 50`
+  );
 
   if (chunksToProcess.length === 0) {
     console.log("No chunks with missing embeddings found.");
